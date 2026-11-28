@@ -20,10 +20,13 @@ A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
 Agent ids: "scripted", "random", "idle", "<run>/<checkpoint>" from runs/, or
 "evo/<run>/<season>/<player id>" for an evolved player.
 
-Team sports (soccer_3v3, volleyball; their constants carry "kind" and "n"):
+Team sports (soccer_3v3, volleyball, basketball; their constants carry "kind" and "n"):
 the match agents are one id per team, frames list all 2N players (team 0 first) and add
-hold (keeper holding the ball, -1 none) and, for soccer, clk (match clock). Hit events add
-team and a kind used for labels and animation; extra events: tackle, post, wall (soccer).
+hold (keeper holding the ball, or the basketball handler; -1 none), clk (match clock; soccer
+and basketball) and, for basketball, sc (shot clock) and dr (the handler is dribbling). Hit
+events add team and a kind used for labels and animation; extra events: tackle, post, wall
+(soccer; basketball: rim and backboard), bounce (volleyball, basketball), net (basketball:
+through the net).
 """
 import asyncio
 import json
@@ -310,6 +313,19 @@ def classify_team(sp, team, contact, vel, pz, n_touch, incoming, ev):
     """A label for a team-sport contact; the viewer also picks the animation from it."""
     speed = float(np.linalg.norm(vel))
     m = 1.0 if team == 0 else -1.0
+    if sp.kind == "basketball":
+        if ev["steal"]:
+            return "steal"
+        if ev["block"]:
+            return "block"
+        if ev["shot"]:
+            if np.hypot(contact[0] - sp.basket_x, contact[1]) < 1.8:
+                return "layup"
+            return "jump shot" if pz > 0.1 else "set shot"
+        if ev["catch"]:
+            return ev["after"]
+        elev = np.degrees(np.arctan2(vel[2], np.hypot(vel[0], vel[1])))
+        return "bounce pass" if elev < -8 else ("lob pass" if elev > 25 else "pass")
     if sp.kind == "soccer":
         if ev["catch"]:
             return "save" if incoming > 8 else "catch"
@@ -369,6 +385,7 @@ class TeamSession:
         self.seq = (-1, 0)          # (team of the last touch, its consecutive touches)
         self.bv_prev = np.zeros(3)
         self.lunge = {}             # player -> time its tackle started
+        self.thrown = (None, -1)    # basketball: the last shot or pass in the air ("shot"/"pass", team)
 
     def _serve_event(self):
         return {"type": "serve", "t": self.clock, "server": int(self.st.kick_team),
@@ -428,7 +445,16 @@ class TeamSession:
                     self.seq = (team, 3 if serve else (cnt + 1 if last_team == team else 1))
                     flags = {"serve": serve, "block": bool(evs.block[k][i]), "catch": bool(evs.catch[k][i]),
                              "tackle": t - self.lunge.get(int(i), -9.0) < team_env.TACKLE_LUNGE + 0.01,
-                             "release": holder_before == i and int(hold) < 0}
+                             "release": holder_before == i and int(hold) < 0,
+                             "shot": bool(evs.shot[k][i]), "steal": bool(evs.steal[k][i])}
+                    if sp.kind == "basketball":
+                        what, by = self.thrown
+                        flags["after"] = ("rebound" if what == "shot" else
+                                          "steal" if what == "pass" and by != team else "catch")
+                        if flags["catch"] or flags["steal"]:
+                            self.thrown = (None, -1)
+                        elif not flags["block"]:
+                            self.thrown = ("shot" if flags["shot"] else "pass", team)
                     incoming = float(np.linalg.norm(self.bv_prev))
                     events.append({
                         "type": "hit", "t": t, "player": int(i), "team": team, "serve": serve,
@@ -440,7 +466,7 @@ class TeamSession:
                 if int(hold) >= 0:
                     holder_before = int(hold)
                 self.bv_prev = bv
-                if evs.bounce[k] and sp.kind == "volleyball":
+                if evs.bounce[k] and sp.kind in ("volleyball", "basketball"):
                     inside = abs(bp[0]) <= sp.half and abs(bp[1]) <= sp.hw
                     events.append({"type": "bounce", "t": t, "pos": _r(bp, 3), "in": bool(inside)})
                 for name in ("net", "post", "wall"):
@@ -459,8 +485,11 @@ class TeamSession:
                     f = {"t": t, "b": _r(bp), "bv": _r(bv, 3), "bs": [0, 0, 0], "ph": int(ph),
                          "p": [_r([pp[i][0], pp[i][1], pz[i], pv[i][0], pv[i][1], ptouch[i]]) for i in range(P)],
                          "pred": _r(pred, 3), "hold": int(hold)}
-                    if sp.kind == "soccer":
+                    if sp.kind in ("soccer", "basketball"):
                         f["clk"] = round(float(self.st.clock), 2)
+                    if sp.kind == "basketball":
+                        f["sc"] = round(float(self.st.shot_clock), 2)
+                        f["dr"] = bool(int(hold) >= 0 and not self.st.bb_hold)
                     frames.append(f)
         return frames, events
 
