@@ -9,8 +9,12 @@ import { Sound, soundsFor } from './sound';
 import { TrainPage, prettySport } from './train';
 import type { Ev, Frame, Run, Score, SportConsts } from './types';
 
-const WS_PORT = new URLSearchParams(location.search).get('port') ?? '8777';
-const WS_URL = `ws://${location.hostname || 'localhost'}:${WS_PORT}`;
+// local dev: the sim server on <host>:8777 (or ?port=); served over https (e.g. tailscale serve):
+// the same origin at /ws; ?server=wss://... overrides both
+const params = new URLSearchParams(location.search);
+const WS_PORT = params.get('port') ?? '8777';
+const WS_URL = params.get('server')
+  ?? (location.protocol === 'https:' ? `wss://${location.host}/ws` : `ws://${location.hostname || 'localhost'}:${WS_PORT}`);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // ---------------------------------------------------------------- scene

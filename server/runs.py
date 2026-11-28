@@ -170,8 +170,10 @@ def _launch(name: str, args: list):
     keep_awake = ["caffeinate", "-i"] if sys.platform == "darwin" else []
     RUNS.mkdir(exist_ok=True)
     log = open(RUNS / f"{name}.log", "a")
+    # several tournaments can share one GPU: don't let each grab most of its memory up front
+    env = {**os.environ, "XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
     subprocess.Popen([*keep_awake, "uv", "run", "python", "-u", "-m", "train.evolve", *args], cwd=ROOT,
-                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
 
 
 def start_run(spec: dict) -> str:

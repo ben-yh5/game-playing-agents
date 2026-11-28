@@ -50,3 +50,20 @@ Checkpoints appear in the viewer's agent pickers as `<run>/ckpt_<update>`.
 ```bash
 uv run pytest
 ```
+
+## Run on a GPU desktop over Tailscale
+
+Training and the site run on the desktop; any device on your tailnet just opens a URL.
+
+```bash
+# on the desktop (Linux or WSL2, NVIDIA driver installed)
+uv sync --extra cuda
+npm --prefix viewer install && npm --prefix viewer run build
+uv run python -m server.app                          # sim server on localhost:8777
+tailscale serve --bg --set-path /ws http://localhost:8777
+tailscale serve --bg --set-path / "$PWD/viewer/dist"
+```
+
+Then open `https://<desktop>.<tailnet>.ts.net` anywhere on the tailnet. The page talks to the
+server over `wss://…/ws` on the same address. Use `serve`, never `funnel`: the server has no
+login and can start training runs. The viewer's live match runs on the CPU; tournaments use the GPU.

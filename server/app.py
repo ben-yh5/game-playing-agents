@@ -34,6 +34,9 @@ from functools import partial
 from pathlib import Path
 
 import jax
+
+# the viewer's single live match is fastest on the CPU; it leaves any GPU to the tournaments
+jax.config.update("jax_platforms", "cpu")
 import jax.numpy as jnp
 import numpy as np
 import websockets
