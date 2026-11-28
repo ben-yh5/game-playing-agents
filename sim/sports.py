@@ -181,7 +181,7 @@ TABLE_TENNIS = Sport(
     # (Law 2.6.4); it must touch the server's own court first (2.6.3), so it is aimed down
     serve_vmin=2.0, serve_vmax=14.0, serve_elev_min=-50.0, serve_elev_max=10.0,
     serve_spin_min=-500.0, serve_spin_max=500.0,
-    serve_pos_x=-(1.37 + 0.45), serve_pos_y=0.25, serve_contact_dx=0.3, serve_contact_z=_TZ + 0.15,
+    serve_pos_x=-(1.37 + 0.45), serve_pos_y=0.25, serve_contact_dx=0.3, serve_contact_z=_TZ + 0.25,
     recv_pos_x=-(1.37 + 0.5), recv_pos_y=0.15,
     max_serves=1, point_time_max=30.0,
     # feet stay behind the end line; the reach covers leaning over the table
