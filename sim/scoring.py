@@ -138,5 +138,44 @@ class PickleballScore:
                 "server": self.server, "winner": self.winner}
 
 
+class TableTennisScore:
+    """Games to 11 (win by 2), best of 5 (ITTF Laws 2.11-2.13).
+
+    Serve passes to the receiver after every 2 points, and after every point from 10-10.
+    Whoever served first in a game receives first in the next. Singles has no service
+    court, so the side is always the same; ends are not changed."""
+
+    side = 1
+
+    def __init__(self):
+        self.points = [0, 0]
+        self.games = [0, 0]
+        self.game_first = 0
+        self.winner = None
+
+    @property
+    def server(self):
+        n = sum(self.points)
+        turn = n // 2 if n < 20 else n - 10       # from 10-10 one serve each
+        return self.game_first if turn % 2 == 0 else 1 - self.game_first
+
+    def point(self, w):
+        if self.winner is not None or w not in (0, 1):
+            return
+        self.points[w] += 1
+        a, b = self.points[w], self.points[1 - w]
+        if a >= 11 and a - b >= 2:
+            self.games[w] += 1
+            self.points = [0, 0]
+            self.game_first = 1 - self.game_first
+            if self.games[w] == 3:
+                self.winner = w
+
+    def display(self):
+        return {"points": [str(p) for p in self.points], "games": list(self.games), "sets": None,
+                "server": self.server, "winner": self.winner}
+
+
 def make_score(sport_name):
-    return {"badminton": BadmintonScore, "tennis": TennisScore, "pickleball": PickleballScore}[sport_name]()
+    return {"badminton": BadmintonScore, "tennis": TennisScore, "pickleball": PickleballScore,
+            "table_tennis": TableTennisScore}[sport_name]()

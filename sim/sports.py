@@ -64,6 +64,10 @@ class Sport(NamedTuple):
     kitchen: float = 0.0       # non-volley zone depth from the net (0 = none)
     two_bounce: bool = False   # the return of serve must also bounce before it is hit
     serve_lets: bool = True    # a serve that clips the net and lands in is replayed
+    # raised playing surface (table tennis): the ball bounces only on the table, half x hw at
+    # this height, and touching the floor ends the rally. 0 = the floor is the court.
+    table_z: float = 0.0
+    p_x_min: float = 0.15      # the players' feet stay at least this far from the net
 
 
 # Shuttle drag from terminal velocity ~6.7 m/s (Cohen et al. 2015, "The aerodynamic wall"):
@@ -146,4 +150,42 @@ PICKLEBALL = Sport(
     kitchen=7 * _FT, two_bounce=True, serve_lets=False,
 )
 
-SPORTS = {"badminton": BADMINTON, "tennis": TENNIS, "pickleball": PICKLEBALL}
+# Table tennis, from the ITTF Statutes 2025 (Laws 2.1-2.3): table 2.74 x 1.525 m, top 76 cm
+# above the floor; net 15.25 cm above the playing surface, posts 15.25 cm outside the
+# sidelines; ball 40 mm, 2.7 g. Net heights here are measured from the floor.
+# Drag: C_D ~0.47-0.55 over 2.5-17.5 m/s (Conti et al. 2026, "Physics models for sim-to-real
+# transfer in professional-level robot table tennis", arXiv:2606.28805, Table I; ~0.55 at low
+# speed as in Nakashima et al. 2010) -> C_D = 0.5, terminal velocity ~8.4 m/s.
+# Lift uses the tennis C_L = r w / (2 r w + v), unscaled: within ~15% of the Conti et al.
+# Magnus fits (Tables II-III) at 10 m/s for 200-600 rad/s, ~1.5x stronger at 17 m/s and
+# 800 rad/s. Professional spin reaches ~1000 rad/s (same paper).
+# Table contact: Coulomb friction mu = 0.25 and a thin shell (I = 2/3 m r^2), as in the
+# Nakashima et al. contact model used there. COR 0.915 is calibrated so the Law 2.1.3 drop
+# test (30 cm -> "about 23 cm") passes with air drag included.
+_TA = 3.14159265 * 0.02**2
+_TZ = 0.76
+TABLE_TENNIS = Sport(
+    name="table_tennis",
+    half=1.37, hw=0.7625, net_center=_TZ + 0.1525, net_post=_TZ + 0.1525, post_y=0.7625 + 0.1525,
+    serve_near=0.0, serve_far=1.37,
+    ball_r=0.02, drag_k=0.5 * 1.2 * 0.5 * _TA / 0.0027, lift_k=0.5 * 1.2 * _TA / 0.0027,
+    e_floor=0.915, mu_floor=0.25, alpha=2 / 3, floor_stops=False,
+    # room behind and beside the table: the usual 14 x 7 m playing space
+    p_vmax=3.5, p_amax=10.0, jump_v=0.0, reach_z=1.0, reach_r=1.05,
+    x_back=7.0 - 1.37, y_side=3.5 - 0.7625,
+    # drives ~8-15 m/s, top smashes ~25-30 m/s; a ball met below the table top cannot be hit hard
+    hit_vmin=1.5, hit_vmax_low=16.0, hit_vmax_high=30.0, hit_low_z=_TZ, hit_high_z=1.5,
+    elev_min=-35.0, elev_max=60.0, az_max=40.0, spin_min=-600.0, spin_max=800.0,
+    sigma0=0.6, sigma1=3.5,
+    # simplified toss: struck at a fixed point behind the end line and above the table
+    # (Law 2.6.4); it must touch the server's own court first (2.6.3), so it is aimed down
+    serve_vmin=2.0, serve_vmax=14.0, serve_elev_min=-50.0, serve_elev_max=10.0,
+    serve_spin_min=-500.0, serve_spin_max=500.0,
+    serve_pos_x=-(1.37 + 0.45), serve_pos_y=0.25, serve_contact_dx=0.3, serve_contact_z=_TZ + 0.15,
+    recv_pos_x=-(1.37 + 0.5), recv_pos_y=0.15,
+    max_serves=1, point_time_max=30.0,
+    # feet stay behind the end line; the reach covers leaning over the table
+    table_z=_TZ, p_x_min=1.37,
+)
+
+SPORTS = {"badminton": BADMINTON, "tennis": TENNIS, "pickleball": PICKLEBALL, "table_tennis": TABLE_TENNIS}
