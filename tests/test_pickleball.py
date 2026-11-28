@@ -7,7 +7,8 @@ from sim import env
 from sim.scoring import PickleballScore
 from sim.sports import PICKLEBALL as P, TENNIS as T
 from tests.test_physics import fly, landing
-from tests.test_rules import IDLE, any_ev, play, rally_state
+from tests.test_rules import IDLE, any_ev, play, rally_state, rotate
+from train import ppo
 
 SWING = IDLE.at[:, 3].set(1.0)
 
@@ -137,3 +138,30 @@ def test_game_needs_two_clear_and_match_is_best_of_three():
     for _ in range(11):
         s.point(0)
     assert s.games == [2, 0] and s.winner == 0
+
+
+def test_prediction_matches_flight():
+    pos, vel = jnp.array([-5.0, 0.5, 0.8]), jnp.array([14.0, -1.0, 4.0])
+    x, _, t, _ = env.predict_landing(P, pos, vel, jnp.zeros(3))
+    ps, _ = fly(P, pos, vel, [0, 0, 0], 4)
+    i = landing(ps, P.ball_r)
+    assert float(x) == pytest.approx(ps[i, 0], abs=0.3)
+    assert float(t) == pytest.approx(i / 240, abs=0.05)
+
+
+def test_observations_are_symmetric_and_flag_the_return():
+    st = rally_state(P, [2.0, 1.0, 1.0], [-8, 3, 2], hitter=1, spin=(10, -40, 3))
+    st = st._replace(p_pos=jnp.array([[-3.0, 0.5], [4.0, -1.0]]), is_return=jnp.array(True))
+    st = env._update_pred(P, st)
+    o, o_rot = env.observe(P, st), env.observe(P, rotate(st))
+    np.testing.assert_allclose(o[0], o_rot[1], atol=1e-5)
+    np.testing.assert_allclose(o[1], o_rot[0], atol=1e-5)
+    assert float(o[0, 23]) == 1.0, "the must-bounce flag covers the return of serve"
+
+
+def test_tiny_train_loop_runs(tmp_path):
+    cfg = ppo.Config(sport="pickleball", num_envs=16, rollout_len=8, updates=2, groups=4, minibatches=2,
+                     epochs=1, snapshot_every=1, eval_every=2, eval_envs=4, eval_steps=4)
+    params, run_dir = ppo.train(cfg, run_dir=tmp_path / "run", log=lambda *_: None)
+    assert (run_dir / "ckpt_000002.npz").exists()
+    assert all(np.isfinite(np.asarray(x)).all() for x in jax.tree_util.tree_leaves(params))
