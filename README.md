@@ -15,7 +15,7 @@ Self-play agents for physical racket sports (badminton and tennis singles), with
 
 ```bash
 uv sync
-uv run python -m server.app          # ws://localhost:8765
+uv run python -m server.app          # ws://localhost:8777
 npm --prefix viewer install
 npm --prefix viewer run dev          # http://localhost:5173
 ```

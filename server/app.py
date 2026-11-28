@@ -1,6 +1,6 @@
 """Live match server: runs the JAX sim and streams 60 Hz frames to the viewer.
 
-Run:  uv run python -m server.app        (ws://localhost:8765)
+Run:  uv run python -m server.app        (ws://localhost:8777)
 
 Protocol (JSON messages):
   server -> hello   {sports: {name: constants}, agents: {sport: [ids]}, frame_dt}
@@ -248,11 +248,14 @@ async def handle(ws):
             raise
 
 
-async def main(host="localhost", port=8765):
+async def main(host="localhost", port=8777):
     async with websockets.serve(handle, host, port, max_size=2**24):
         print(f"sim server on ws://{host}:{port}")
         await asyncio.Future()
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=8777)
+    asyncio.run(main(port=ap.parse_args().port))
