@@ -136,7 +136,7 @@ def breed(rng: np.random.Generator, parents, rank_of, n: int, cfg: EvoConfig):
 # matches: batches of games, first to cfg.points (a basketball 2-pointer counts 2); side B may
 # be the scripted bot
 
-def _racket_parts(sp, n_envs, traits):
+def _racket_parts(sp, n_envs, traits, actor=None):
     step_v = jax.vmap(partial(env_step, sp))
     obs_v = jax.vmap(partial(env.observe, sp, traits=traits))
     replace_serve = jax.vmap(lambda s: env.next_point(sp, s._replace(point_idx=s.point_idx - 1)))
@@ -145,7 +145,7 @@ def _racket_parts(sp, n_envs, traits):
         st = reset_envs(sp, key, n)
         # each side's body (k = 1 per side); re-place the serve for the server's height
         return replace_serve(st._replace(body=jnp.stack([ba[:, 0], bb[:, 0]], axis=1)))
-    act_v = jax.vmap(act)
+    act_v = jax.vmap(actor or act)
     bot = jax.vmap(lambda s, k: scripted.action(sp, s, 1, k))
 
     def actions(pa, pb, st, key, vs_bot):
@@ -193,10 +193,11 @@ def _team_parts(sp, n_envs, traits):
     return reset, actions, step_v, -1           # a "draw" (half/full time) is winner 2, not a reason
 
 
-def make_runner(sport: str, n_envs: int, cfg: EvoConfig, vs_bot=False):
+def make_runner(sport: str, n_envs: int, cfg: EvoConfig, vs_bot=False, actor=None):
     team = sport in TEAM_SPORTS
     sp = TEAM_SPORTS[sport] if team else SPORTS[sport]
-    reset, actions, step, _ = (_team_parts if team else _racket_parts)(sp, n_envs, cfg.traits)
+    parts = (lambda *a: _team_parts(*a)) if team else (lambda *a: _racket_parts(*a, actor=actor))
+    reset, actions, step, _ = parts(sp, n_envs, cfg.traits)
     n_reasons = len(team_env.REASONS if team else env.REASONS)
     chunk = 50
 

@@ -177,7 +177,8 @@ def make_update(cfg: Config):
         return pg + cfg.vf_coef * vf - cfg.ent_coef * ent, (pg, vf, ent)
 
     @jax.jit
-    def update(params, opt, traj, last_v, key, pg_scale=1.0):
+    def update(params, opt, traj, last_v, key, pg_scale=1.0, lr=None):
+        lr = cfg.lr if lr is None else lr
         adv, ret = gae(traj, last_v, cfg.gamma, cfg.lam)
         flat = {k: traj[k].reshape(-1, *traj[k].shape[2:]) for k in ("obs", "act", "logp")}
         flat["adv"] = adv.reshape(-1)
@@ -195,7 +196,7 @@ def make_update(cfg: Config):
                 mb["pg_scale"] = pg_scale
                 mb["adv"] = (mb["adv"] - mb["adv"].mean()) / (mb["adv"].std() + 1e-8)
                 (_, aux), grads = jax.value_and_grad(loss_fn, has_aux=True)(params, mb)
-                params, opt, gn = adam_step(params, grads, opt, cfg.lr, cfg.max_grad_norm)
+                params, opt, gn = adam_step(params, grads, opt, lr, cfg.max_grad_norm)
                 return (params, opt), (*aux, gn)
 
             idxs = perm[: mb_size * cfg.minibatches].reshape(cfg.minibatches, mb_size)
