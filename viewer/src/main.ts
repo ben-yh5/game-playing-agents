@@ -60,7 +60,7 @@ const bodyOf = (i: number) => {
 };
 const bodyText = (i: number) => {
   const b = matchBodies?.[i];
-  return b && b[2] !== 0 ? ` · ${Math.round(b[0] * 100)} cm${b[2] < 0 ? ' · lefty' : ''}` : '';
+  return b && b[2] !== 0 ? ` · ${Math.round(b[0] * 100)} cm${b[2] < 0 ? ' · lefty' : ''}${b[3] ? ` · ${Math.round(b[3] * 1000)} ms` : ''}` : '';
 };
 function build(s: SportConsts) {
   if (hall) scene.remove(hall);

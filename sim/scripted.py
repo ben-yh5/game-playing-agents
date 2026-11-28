@@ -46,9 +46,11 @@ def _solve_elevation(sp: Sport, contact, a, m, target_dist, serve, clearance, do
 def action(sp: Sport, st: env.State, i: int, key):
     m = env.M[i]
     me = st.p_pos[i] * m
-    ball = st.ball_pos * jnp.array([m, m, 1.0])
-    bvel = st.ball_vel * jnp.array([m, m, 1.0])
-    pred = st.pred[:2] * m
+    # what this player perceives: late to react to a new shot, and its own read of the landing
+    seen, seen_v, _, _, _, seen_pred = env.perceive(st, i)
+    ball = seen * jnp.array([m, m, 1.0])
+    bvel = seen_v * jnp.array([m, m, 1.0])
+    pred = seen_pred[:2] * m
     serving = (st.phase == env.SERVE) & (st.server == i)
     incoming = (st.phase == env.RALLY) & (st.last_hitter != i) & ~st.grounded
     pickle = sp.kitchen > 0

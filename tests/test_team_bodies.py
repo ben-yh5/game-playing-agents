@@ -16,7 +16,7 @@ from train import evolve
 
 def bodies(sp, i, body):
     """Everyone default, player i with this body."""
-    return jnp.asarray(np.tile(tr.DEFAULT, (te.n_players(sp), 1))).at[i].set(jnp.array(body, jnp.float32))
+    return jnp.asarray(np.tile(tr.DEFAULT, (te.n_players(sp), 1))).at[i].set(jnp.asarray(tr.pad([body])[0]))
 
 
 TALL, SHORT = [2.0, 2.05, 1.0], [1.6, 1.58, 1.0]
@@ -193,7 +193,7 @@ def test_team_tournament_with_bodies(tmp_path, sport):
                            eval_envs=2, traits=True)
     run = evolve.play_seasons(cfg, tmp_path / sport, 2, log=lambda *_: None)
     s1, s2 = (json.loads((run / "seasons" / f"season_{s:04d}.json").read_text()) for s in (1, 2))
-    assert all(np.shape(p["body"]) == (sp.n, 3) for p in s2["players"])
+    assert all(np.shape(p["body"]) == (sp.n, tr.DIM) for p in s2["players"])
     assert len({p["body"][0][0] for p in s1["players"]}) > 1, "sampled, not the default body"
     by_id = {p["id"]: p for p in s1["players"]}
     for p in s2["players"]:
@@ -203,4 +203,4 @@ def test_team_tournament_with_bodies(tmp_path, sport):
             assert np.abs(np.array(p["body"])[:, 0] - (parent + other) / 2).max() < 0.12
     g = evolve.load_player(run, 2, s2["players"][0]["id"])
     assert g[0]["w"].shape[0] == te.obs_dim(sp, True)
-    assert evolve.load_body(run, 2, s2["players"][0]["id"], sp.n).shape == (sp.n, 3)
+    assert evolve.load_body(run, 2, s2["players"][0]["id"], sp.n).shape == (sp.n, tr.DIM)

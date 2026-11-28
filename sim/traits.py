@@ -1,6 +1,10 @@
 """Human body traits: height, arm span and handedness, drawn from real adult distributions.
 
-A body is (height m, arm span m, hand) with hand +1 for right-handed and -1 for left.
+A body is (height m, arm span m, hand, reaction s, misread) with hand +1 for right-handed
+and -1 for left. Reaction is how late the player sees the world; misread is how far off its
+read of where the ball will land is, in metres per second of flight still to go (so the read
+sharpens as the ball comes in). Reaction and misread are model choices: simple visual
+reaction times in young adults are ~0.2-0.25 s, quicker in athletes.
 The sports' reach constants were set for a 1.75 m player; the default body (hand 0) has no
 forehand side at all, so players without a body play exactly as before.
 
@@ -13,7 +17,10 @@ Sources:
 import numpy as np
 
 H_REF = 1.75
-DEFAULT = np.array([H_REF, H_REF, 0.0], np.float32)
+DIM = 5
+DEFAULT = np.array([H_REF, H_REF, 0.0, 0.0, 0.0], np.float32)   # no hand side, perfect perception
+REACTION = (0.20, 0.025, 0.13, 0.30)     # mean, sd, min, max (s)
+MISREAD = (0.5, 0.08, 0.25, 0.8)         # mean, sd, min, max (m per s of flight left)
 MEN = (1.753, 0.075)
 WOMEN = (1.618, 0.071)
 APE = (1.00, 0.025)
@@ -22,12 +29,22 @@ ARM_FRAC = 0.39          # shoulder-to-fingertip ~ (span - shoulder width) / 2 ~
 
 
 def sample(rng: np.random.Generator, n: int) -> np.ndarray:
-    """(n, 3) bodies from the adult population (half men, half women)."""
+    """(n, DIM) bodies from the adult population (half men, half women)."""
     men = rng.random(n) < 0.5
     h = np.where(men, rng.normal(*MEN, n), rng.normal(*WOMEN, n))
     span = h * rng.normal(*APE, n)
     hand = np.where(rng.random(n) < LEFT_SHARE, -1.0, 1.0)
-    return np.stack([h, span, hand], 1).astype(np.float32)
+    react = np.clip(rng.normal(*REACTION[:2], n), *REACTION[2:])
+    misread = np.clip(rng.normal(*MISREAD[:2], n), *MISREAD[2:])
+    return np.stack([h, span, hand, react, misread], 1).astype(np.float32)
+
+
+def pad(bodies) -> np.ndarray:
+    """Bodies saved before reaction/misread existed get perfect perception (as they played)."""
+    b = np.asarray(bodies, np.float32)
+    if b.shape[-1] == DIM:
+        return b
+    return np.concatenate([b, np.zeros(b.shape[:-1] + (DIM - b.shape[-1],), np.float32)], -1)
 
 
 def inherit(rng: np.random.Generator, a: np.ndarray, b: np.ndarray | None = None) -> np.ndarray:
@@ -39,9 +56,11 @@ def inherit(rng: np.random.Generator, a: np.ndarray, b: np.ndarray | None = None
     span = h * (base[:, 1] / base[:, 0] + rng.normal(0, 0.005, n))
     flip = rng.random(n) < 0.05
     hand = np.where(flip, -a[:, 2], a[:, 2])
-    return np.stack([h, span, hand], 1).astype(np.float32)
+    react = np.clip(base[:, 3] + rng.normal(0, 0.01, n), *REACTION[2:])
+    misread = np.clip(base[:, 4] + rng.normal(0, 0.03, n), *MISREAD[2:])
+    return np.stack([h, span, hand, react, misread], 1).astype(np.float32)
 
 
 def describe(body) -> str:
-    h, _, hand = body
-    return f"{h * 100:.0f} cm, {'left' if hand < 0 else 'right'}-handed"
+    h, _, hand, react, _ = pad(body)
+    return f"{h * 100:.0f} cm, {'left' if hand < 0 else 'right'}-handed, reacts in {react * 1000:.0f} ms"

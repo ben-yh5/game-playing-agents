@@ -117,3 +117,24 @@ def test_observations_are_symmetric(sp):
     o, o_rot = env.observe(sp, st), env.observe(sp, rotate(st))
     np.testing.assert_allclose(o[0], o_rot[1], atol=1e-5)
     np.testing.assert_allclose(o[1], o_rot[0], atol=1e-5)
+
+
+def test_a_player_reacts_late_to_a_new_shot_then_sees_the_real_ball():
+    from sim import traits as tr
+    body = np.array([tr.DEFAULT, tr.DEFAULT])
+    body[1, 3] = 0.2                                     # player 1 reacts in 200 ms
+    # before player 0's stroke the ball was flying toward player 0 (-x) ...
+    st = env.with_bodies(rally_state(T, [-3.0, 0.0, 1.0], [-15, 0, 1], hitter=1), body)
+    st = st._replace(hist=jnp.tile(env.snapshot(st), (env.HIST, 1)))
+    # ... now player 0 has just hit it back (+x), 50 ms ago
+    st = st._replace(ball_pos=jnp.array([-3.5, 0.0, 1.2]), ball_vel=jnp.array([20.0, 0, 3]),
+                     p_swing=st.p_swing.at[0].set(0.05))
+    seen, seen_v, *_ = env.perceive(st, 1)
+    assert float(seen_v[0]) < 0 < float(st.ball_vel[0]), "player 1 still sees the old trajectory"
+    assert float(jnp.linalg.norm(seen - st.ball_pos)) > 0.3
+    # 250 ms after the stroke it has caught up
+    seen, *_ = env.perceive(st._replace(p_swing=st.p_swing.at[0].set(0.25)), 1)
+    np.testing.assert_allclose(np.asarray(seen), np.asarray(st.ball_pos))
+    # a default body (no reaction time) always sees the real ball
+    seen0, *_ = env.perceive(st._replace(p_swing=st.p_swing.at[1].set(0.0)), 0)
+    np.testing.assert_allclose(np.asarray(seen0), np.asarray(st.ball_pos))

@@ -280,14 +280,14 @@ def load_body(run_dir: Path, season: int, pid: int, k: int = 1):
     """(k, 3) body of a saved player (the default body for tournaments without bodies)."""
     meta = json.loads(season_path(run_dir, season, "json").read_text())
     p = next(p for p in meta["players"] if p["id"] == pid)
-    return np.asarray(p.get("body", [tr.DEFAULT.tolist()] * k), np.float32)
+    return tr.pad(p.get("body", [tr.DEFAULT.tolist()] * k))
 
 
 def new_bodies(rng, n, cfg):
     k = per_side(cfg.sport)
     if not cfg.traits:
         return np.tile(tr.DEFAULT, (n, k, 1)).astype(np.float32)
-    return tr.sample(rng, n * k).reshape(n, k, 3)
+    return tr.sample(rng, n * k).reshape(n, k, tr.DIM)
 
 
 class Tournament:
@@ -313,12 +313,12 @@ class Tournament:
             self.parents = [by_id[i]["parents"] for i in order]
             self.roots = np.array([by_id[i]["lineage"] for i in order])
             k = per_side(cfg.sport)
-            self.bodies = np.array([by_id[i].get("body", [tr.DEFAULT.tolist()] * k) for i in order], np.float32)
+            self.bodies = tr.pad([by_id[i].get("body", [tr.DEFAULT.tolist()] * k) for i in order])
             self.rank = np.argsort([by_id[i]["rank"] for i in order])      # best first, population order
             with np.load(run_dir / "season1_sample.npz") as f:
                 self.season1 = [{"w": f[f"w{j}"], "b": f[f"b{j}"]} for j in range(len(f.files) // 2)]
             b1 = run_dir / "season1_bodies.npy"
-            self.season1_bodies = np.load(b1) if b1.exists() else np.tile(tr.DEFAULT, (cfg.eval_envs, per_side(cfg.sport), 1))
+            self.season1_bodies = tr.pad(np.load(b1)) if b1.exists() else np.tile(tr.DEFAULT, (cfg.eval_envs, per_side(cfg.sport), 1))
         else:
             self.season, self.next_id = 0, cfg.pop
             self.rng = np.random.default_rng(cfg.seed)
@@ -358,9 +358,9 @@ class Tournament:
         kb = self.bodies[keep]
         if cfg.traits:      # children inherit their parents' bodies, with a little variation
             k = kb.shape[1]
-            a = kb[p1].reshape(-1, 3)
-            b = kb[np.where(p2 >= 0, p2, p1)].reshape(-1, 3)
-            kid_bodies = tr.inherit(rng, a, b).reshape(n_kids, k, 3)
+            a = kb[p1].reshape(-1, tr.DIM)
+            b = kb[np.where(p2 >= 0, p2, p1)].reshape(-1, tr.DIM)
+            kid_bodies = tr.inherit(rng, a, b).reshape(n_kids, k, tr.DIM)
         else:
             kid_bodies = kb[p1]
         self.bodies = np.concatenate([kb, kid_bodies, new_bodies(rng, n_new, cfg)]).astype(np.float32)
@@ -469,6 +469,7 @@ def play_seasons(cfg: EvoConfig, run_dir: Path, seasons: int, log=print):
             # body types across the population (and the champion's), to watch e.g. height being selected
             "mean_height": float(t.bodies[:, :, 0].mean()) if cfg.traits else None,
             "left_share": float((t.bodies[:, :, 2] < 0).mean()) if cfg.traits else None,
+            "mean_reaction": float(t.bodies[:, :, 3].mean()) if cfg.traits else None,
             "top10_height": float(t.bodies[t.rank[:max(1, P // 10)], :, 0].mean()) if cfg.traits else None,
             "lineage_names": {str(r): player_name(r) for r, _ in biggest},
             "cfg": {k: getattr(cfg, k) for k in ("pop", "rounds", "points", "survive", "newcomers",

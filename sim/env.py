@@ -31,6 +31,8 @@ OBS_DIM = 33
 OBS_DIM_TRAITS = OBS_DIM + 5      # + own height, own span, own hand, opponent's height and hand
 HAND_OFFSET = 0.2                 # the reach centre sits this share of the reach toward the racket side
 BACKHAND = 0.3                    # extra shot difficulty on the backhand side
+HIST = 8                          # decision steps of world history kept for reaction delays (0.4 s)
+SNAP = 20                         # ball pos/vel/spin, both players' pos/vel, landing prediction
 PRED_DT = 1.0 / 60.0
 PRED_STEPS = 180
 
@@ -69,7 +71,9 @@ class State(NamedTuple):
     point_idx: jax.Array
     pred: jax.Array           # predicted next floor contact (x, y, seconds from now)
     key: jax.Array
-    body: jax.Array           # (2, 3) height, arm span, hand (+1 right, -1 left, 0 none)
+    body: jax.Array           # (2, traits.DIM) height, arm span, hand (+1/-1, 0 none), reaction, misread
+    hist: jax.Array           # (HIST, SNAP) what the world looked like, newest first
+    misread: jax.Array        # (2, 2) each player's misjudgement of the current shot's landing (unit)
 
 
 class Events(NamedTuple):
@@ -219,6 +223,7 @@ def init_state(sp: Sport, key, server=0, side=1) -> State:
         t=jnp.float32(0.0), server=jnp.int32(server), side=jnp.int32(side),
         attempt=jnp.int32(0), winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
         point_idx=jnp.int32(0), pred=z(3), key=key, body=jnp.asarray(np.stack([tr.DEFAULT] * 2)),
+        hist=z((HIST, SNAP)), misread=z((2, 2)),
     )
     return start_point(sp, st, server, side)
 
@@ -529,7 +534,39 @@ def _update_pred(sp: Sport, st: State) -> State:
     x, y, tl, _ = predict_landing(sp, st.ball_pos, st.ball_vel, st.ball_spin)
     held = (st.phase == SERVE) | st.grounded
     pred = jnp.where(held, jnp.array([st.ball_pos[0], st.ball_pos[1], 0.0]), jnp.array([x, y, tl]))
-    return st._replace(pred=pred)
+    st = st._replace(pred=pred)
+    # a freshly set-up point: everyone's memory of the world starts as the current scene
+    new = (st.phase == SERVE) & (st.phase_t == 0.0)
+    return st._replace(hist=jnp.where(new, jnp.tile(snapshot(st), (HIST, 1)), st.hist))
+
+
+# ---------------------------------------------------------------------------
+# perception: people track a flying ball well, but react late to a new shot. For `reaction`
+# seconds after the opponent strikes the ball, a player still sees the old trajectory carried
+# on; after that it sees the real ball. Its read of the landing spot is off by `misread`
+# metres per second of flight still to go, so the read sharpens as the ball comes in.
+
+def snapshot(st: State):
+    return jnp.concatenate([st.ball_pos, st.ball_vel, st.ball_spin, st.p_pos.ravel(), st.p_vel.ravel(), st.pred])
+
+
+def perceive(st: State, i):
+    """What player i sees now (world frame): ball pos/vel/spin, players' pos/vel, landing read."""
+    now = snapshot(st)
+    since = st.p_swing[1 - i]                       # time since the opponent last struck the ball
+    late = since < st.body[i, 3]
+    k = jnp.clip(jnp.floor(since / DECISION_DT).astype(jnp.int32) + 1, 0, HIST - 1)
+    before = st.hist[k]                             # the scene just before that stroke
+    dt = since + DECISION_DT
+    g = jnp.array([0.0, 0.0, -G])
+    old_ball = before[0:3] + before[3:6] * dt + 0.5 * g * dt**2
+    old_vel = before[3:6] + g * dt
+    seen = jnp.where(late, now.at[0:3].set(old_ball).at[3:6].set(old_vel).at[17:20].set(before[17:20]), now)
+    ball, vel, spin = seen[0:3], seen[3:6], seen[6:9]
+    p_pos, p_vel, pred = seen[9:13].reshape(2, 2), seen[13:17].reshape(2, 2), seen[17:20]
+    left = jnp.clip(pred[2], 0.0, 2.0)
+    pred = pred.at[:2].add(st.misread[i] * st.body[i, 4] * left)
+    return ball, vel, spin, p_pos, p_vel, pred
 
 
 def step(sp: Sport, st: State, act, collect_frames: bool = False):
@@ -554,6 +591,11 @@ def step(sp: Sport, st: State, act, collect_frames: bool = False):
         point_end=evs.point_end.any(),
     )
     st = _update_pred(sp, st)
+    # remember the scene; a new shot gets a fresh misjudgement from each player
+    k_read = jax.random.fold_in(sub, SUBSTEPS)
+    shot_now = agg.hit.any() | agg.serve
+    st = st._replace(hist=jnp.concatenate([snapshot(st)[None], st.hist[:-1]]),
+                     misread=jnp.where(shot_now, jax.random.normal(k_read, (2, 2)), st.misread))
     return st, agg, (frames, evs) if collect_frames else None
 
 
@@ -585,12 +627,16 @@ def observe(sp: Sport, st: State, traits: bool = False):
     out = []
     for i in (0, 1):
         m = M[i]
-        me, op = st.p_pos[i] * m, st.p_pos[1 - i] * m
-        mv, ov = st.p_vel[i] * m, st.p_vel[1 - i] * m
-        b = st.ball_pos * jnp.array([m, m, 1.0])
-        bv = st.ball_vel * jnp.array([m, m, 1.0])
-        bs = st.ball_spin * jnp.array([m, m, 1.0])
-        pr = st.pred[:2] * m
+        if traits:      # the world as this player perceives it; its own body it knows now
+            ball, vel, spin, pp, pv, pred = perceive(st, i)
+        else:
+            ball, vel, spin, pp, pv, pred = st.ball_pos, st.ball_vel, st.ball_spin, st.p_pos, st.p_vel, st.pred
+        me, op = st.p_pos[i] * m, pp[1 - i] * m
+        mv, ov = st.p_vel[i] * m, pv[1 - i] * m
+        b = ball * jnp.array([m, m, 1.0])
+        bv = vel * jnp.array([m, m, 1.0])
+        bs = spin * jnp.array([m, m, 1.0])
+        pr = pred[:2] * m
         elig = (st.phase == RALLY) & (st.last_hitter != i) & ~st.grounded
         # must bounce before it may be hit (the serve; also the return under the two-bounce rule)
         must = (st.is_serve | st.is_return) if sp.two_bounce else st.is_serve
@@ -603,7 +649,7 @@ def observe(sp: Sport, st: State, traits: bool = False):
             me / L, mv / sp.p_vmax, st.p_z[i:i + 1],
             op / L, ov / sp.p_vmax,
             b / jnp.array([L, L, 5.0]), bv / 30.0, bs / 300.0,
-            pr / L, jnp.minimum(st.pred[2:3], 3.0) / 3.0,
+            pr / L, jnp.minimum(pred[2:3], 3.0) / 3.0,
             jnp.stack([
                 elig.astype(jnp.float32), st.bounces.astype(jnp.float32), must.astype(jnp.float32),
                 (st.server == i).astype(jnp.float32), (st.phase == SERVE).astype(jnp.float32),
