@@ -48,7 +48,7 @@ def evo_runs():
 
 def run_pids(name: str):
     """Processes (trainer and its wrappers) working on this run."""
-    out = subprocess.run(["pgrep", "-f", rf"train\.(ppo|evolve) .*--name {re.escape(name)}( |$)"],
+    out = subprocess.run(["pgrep", "-f", rf"train\.(ppo|evolve|league) .*--name {re.escape(name)}( |$)"],
                          capture_output=True, text=True)
     return [int(p) for p in out.stdout.split()]
 
@@ -170,14 +170,14 @@ def _seasons(spec):
     return ["--seasons", str(n)]
 
 
-def _launch(name: str, args: list):
+def _launch(name: str, args: list, module: str = "train.evolve"):
     keep_awake = ["caffeinate", "-i"] if sys.platform == "darwin" else []
     RUNS.mkdir(exist_ok=True)
     log = open(RUNS / f"{name}.log", "a")
     # several tournaments can share one GPU: don't let each grab most of its memory up front
     env = {**os.environ, "XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
     # the server's own interpreter (the project venv), so `uv` needn't be on the PATH
-    subprocess.Popen([*keep_awake, sys.executable, "-u", "-m", "train.evolve", *args], cwd=ROOT,
+    subprocess.Popen([*keep_awake, sys.executable, "-u", "-m", module, *args], cwd=ROOT,
                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
 
 
@@ -198,10 +198,15 @@ def start_run(spec: dict) -> str:
 def continue_run(spec: dict) -> str:
     """Play more seasons of an existing tournament, optionally with new settings."""
     name = str(spec.get("name", ""))
-    if not NAME_RE.match(name) or not (RUNS / name / "state.json").exists():
+    d = RUNS / name
+    if not NAME_RE.match(name) or not ((d / "state.json").exists() or (d / "state.pkl").exists()):
         raise ValueError(f"no tournament called {name} with a finished season")
     if run_pids(name):
         raise ValueError(f"{name} is already running")
+    if json.loads((d / "config.json").read_text()).get("engine") == "rl":
+        # RL tournaments keep their training settings; only the number of seasons is asked
+        _launch(name, ["--name", name, *_seasons(spec)], "train.league")
+        return name
     _launch(name, ["--name", name, *_seasons(spec), *_settings(spec, False)])
     return name
 

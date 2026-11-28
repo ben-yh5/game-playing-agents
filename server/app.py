@@ -48,7 +48,7 @@ from sim.scoring import make_score
 from sim.sports import SPORTS
 from server import runs as runlib
 from sim.team_sports import TEAM_SPORTS
-from train import evolve, networks
+from train import evolve, league, networks
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 POST_POINT = 1.6      # seconds to keep simulating after a point before the next serve
@@ -94,6 +94,7 @@ class SportSim:
         self.scripted = [jax.jit(partial(scripted.action, sp, i=i)) for i in (0, 1)]
         self.policy = jax.jit(lambda p, o, k: networks.sample_action(p, o, k))
         self.evo = jax.jit(evolve.act)
+        self.rl = jax.jit(league.policy)
         self.predict = jax.jit(partial(env.predict_landing, sp))
 
 
@@ -192,6 +193,8 @@ class Session:
             if cfg["sport"] != self.sp.name:
                 raise ValueError(f"{aid} plays a different sport")
             body = evolve.load_body(RUNS / run, int(season), int(pid))[0].tolist()
+            if cfg.get("engine") == "rl":
+                return ("rl", league.load_player(RUNS / run, int(season), int(pid)), None, True, body)
             return ("evo", evolve.load_player(RUNS / run, int(season), int(pid)), None, cfg.get("traits", False), body)
         params, meta = networks.load(RUNS / f"{aid}.npz")
         sports = networks.meta_sports(meta)
@@ -226,6 +229,9 @@ class Session:
                 a = self.sim.scripted[i](self.st, key=ki)
             elif kind == "random":
                 a = scripted.random_action(ki)
+            elif kind == "rl":
+                obs_t = self.sim.observe_traits(self.st) if obs_t is None else obs_t
+                a = self.sim.rl(params, obs_t[i])
             elif kind == "evo" and sees_body:
                 obs_t = self.sim.observe_traits(self.st) if obs_t is None else obs_t
                 a = self.sim.evo(params, obs_t[i])
