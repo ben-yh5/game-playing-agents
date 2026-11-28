@@ -291,6 +291,84 @@ function beachCourt(g: THREE.Group, s: SportConsts) {
   }
 }
 
+/** flat arc of a line (sim angles from +x, counter-clockwise) centred at (cx, cy) */
+function arc(g: THREE.Group, cx: number, cy: number, r: number, w: number, a0: number, len: number, z: number, mat: THREE.Material) {
+  const m = new THREE.Mesh(new THREE.RingGeometry(r - w / 2, r + w / 2, 64, 1, a0, len), mat);
+  m.rotation.x = -Math.PI / 2;
+  v3(cx, cy, z, m.position);
+  g.add(m);
+}
+
+/** 3x3 basketball: hardwood half court, 5 cm lines (boundary, 2-point arc, key, free-throw
+ *  line and circle, no-charge semicircle), the backboard with its target box, rim, net and
+ *  the stanchion behind the end line */
+function basketballCourt(g: THREE.Group, s: SportConsts) {
+  const H = s.half;
+  const W = s.hw;
+  const bx = s.basket_x!;
+  rect(g, -(H + s.x_back), H + s.x_back, -(W + s.y_side), W + s.y_side, 0.001, flat(C.hardwoodOut, 1));
+  rect(g, -H, H, -W, W, 0.002, flat(C.hardwood, 1.5));
+  const kw = s.key_w! / 2;
+  const ft = s.ft_x!;
+  rect(g, ft, H, -kw, kw, 0.003, flat(C.paint, 1.75));
+  const mat = flat(C.hoopLine, 2);
+  const w = 0.05;
+  const z = 0.004;
+  for (const sg of [-1, 1]) {
+    rect(g, sg * H - w / 2 - (sg * w) / 2, sg * H + w / 2 - (sg * w) / 2, -W, W, z, mat);   // end line, top line
+    rect(g, -H, H, sg * W - w / 2 - (sg * w) / 2, sg * W + w / 2 - (sg * w) / 2, z, mat);   // sidelines
+    rect(g, ft, H, sg * kw - w / 2, sg * kw + w / 2, z, mat);                                 // key sides
+  }
+  rect(g, ft - w / 2, ft + w / 2, -kw, kw, z, mat);                                         // free-throw line
+  arc(g, ft, 0, 1.8, w, Math.PI / 2, Math.PI, z, mat);                                       // free-throw circle (court side)
+  // 2-point line: an arc round the rim centre that meets straight parts near the sidelines
+  const th = Math.asin(s.arc_y! / s.arc_r!);
+  arc(g, bx, 0, s.arc_r!, w, Math.PI - th, 2 * th, z, mat);
+  const x0 = bx - s.arc_r! * Math.cos(th);
+  for (const sg of [-1, 1]) rect(g, x0, H, sg * s.arc_y! - w / 2, sg * s.arc_y! + w / 2, z, mat);
+  // no-charge semicircle with its short straight lines toward the end line
+  arc(g, bx, 0, s.nocharge_r!, w, Math.PI / 2, Math.PI, z + 0.0005, mat);
+  for (const sg of [-1, 1]) rect(g, bx, bx + 0.375, sg * s.nocharge_r! - w / 2, sg * s.nocharge_r! + w / 2, z + 0.0005, mat);
+
+  // backboard: tinted glass with a white edge band and target box above the rim
+  const bz = s.board_z!;
+  const bh = s.board_h!;
+  const bw = s.board_w!;
+  const glass = new THREE.MeshStandardMaterial({ color: C.glass, roughness: 0.2, transparent: true, opacity: 0.45 });
+  const board = new THREE.Mesh(new THREE.BoxGeometry(0.03, bh, bw), glass);
+  v3(s.board_x! + 0.015, 0, bz + bh / 2, board.position);
+  g.add(board);
+  const band = (y0: number, y1: number, z0: number, z1: number, x = s.board_x! - 0.001) =>
+    g.add(box(0.012, z1 - z0, y1 - y0, C.hoopLine, v3(x, (y0 + y1) / 2, (z0 + z1) / 2)));
+  band(-bw / 2, bw / 2, bz, bz + 0.05);
+  band(-bw / 2, bw / 2, bz + bh - 0.05, bz + bh);
+  for (const sg of [-1, 1]) band(sg > 0 ? bw / 2 - 0.05 : -bw / 2, sg > 0 ? bw / 2 : -bw / 2 + 0.05, bz, bz + bh);
+  const rz = s.rim_z!;
+  for (const sg of [-1, 1]) band(sg * 0.295 - 0.025, sg * 0.295 + 0.025, rz, rz + 0.45);   // target box 0.59 x 0.45
+  band(-0.295, 0.295, rz + 0.4, rz + 0.45);
+  band(-0.295, 0.295, rz, rz + 0.05);
+  // rim and its bracket
+  const R = s.rim_r! + s.rim_t!;
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(R, s.rim_t! * 1.4, 8, 40), matte(C.rim));
+  rim.rotation.x = Math.PI / 2;
+  v3(bx, 0, rz, rim.position);
+  shadows(rim);
+  g.add(rim);
+  g.add(box(s.board_x! - (bx + R), 0.03, 0.12, C.rim, v3((s.board_x! + bx + R) / 2, 0, rz - 0.02)));
+  // net: a tapered open mesh tube hanging 0.42 m under the ring
+  const tex = netTexture();
+  tex.repeat.set(12, 4);
+  const net = new THREE.Mesh(new THREE.CylinderGeometry(s.rim_r!, 0.14, 0.42, 24, 1, true),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide, depthWrite: false, color: '#ffffff' }));
+  v3(bx, 0, rz - 0.21, net.position);
+  g.add(net);
+  // stanchion: padded base and post behind the end line, an arm to the back of the board
+  const px = H + 1.2;
+  g.add(box(0.9, 0.5, 1.2, C.pad, v3(px + 0.2, 0, 0.25)));
+  g.add(box(0.18, 3.3, 0.18, C.hoopPost, v3(px, 0, 0.5 + 1.65)));
+  g.add(box(px - s.board_x! - 0.03, 0.14, 0.14, C.hoopPost, v3((px + s.board_x! + 0.03) / 2, 0, bz + bh / 2)));
+}
+
 export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims } {
   const tennis = s.name === 'tennis';
   const pickle = s.name === 'pickleball';
@@ -308,6 +386,11 @@ export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims 
     beachCourt(g, s);
     // the first referee stands on a platform at the net post (a step back, so the antenna isn't in the way)
     return { group: g, dims: { hx: s.half + 4, hy: s.hw + 4, umpire: v3(-0.6, -(s.hw + 2.2), s.net_h! + 1.2) } };
+  }
+  if (s.kind === 'basketball') {
+    basketballCourt(g, s);
+    // a referee's view from a few rows up the stand at the sideline, near the free-throw line
+    return { group: g, dims: { hx: s.half + 3, hy: s.hw + 2, umpire: v3(s.ft_x! - 1.5, -(s.hw + 3.0), 2.8) } };
   }
   const hx = tennis ? 19 : tt ? 7.5 : 10;     // area the shadow camera covers
   const hy = tennis ? 13.5 : tt ? 4.5 : 8;

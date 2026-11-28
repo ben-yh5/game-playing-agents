@@ -46,6 +46,16 @@ export const C = {
   soccerPatch: '#1f2328',
   volley: '#f2d24a',
   volleyPanel: '#2f6fb0',
+  hardwood: '#d4a56a',
+  hardwoodOut: '#b98c55',
+  paint: '#b5683a',
+  hoopLine: '#f7f7f5',
+  rim: '#e0592a',
+  glass: '#e8f0f4',
+  hoopPost: '#2b2f33',
+  pad: '#2a5c99',
+  basketball: '#d9692c',
+  seam: '#1f2328',
 };
 
 export const PLAYER_COLORS = [C.p0, C.p1];
