@@ -28,7 +28,7 @@ action:
   6,7  pass direction; a shot is aimed at the rim, 6 turns it by up to 0.1 rad
 A free ball in a player's hands reach is caught automatically (passes, rebounds, loose balls).
 
-Bodies (State.body, (2N, 3): height, arm span, hand; see sim/traits.py). The sport constants
+Bodies (State.body, (2N, traits.DIM): height, arm span, hand, ..., fatigue; see sim/traits.py). The sport constants
 are for the default body, which plays exactly as without bodies. Height scales every reach
 and contact height (soccer: the head, the keeper's hands, the ball/body contact; volleyball:
 the reach sphere, block and serve contact; basketball: the release and hold height, the
@@ -38,7 +38,10 @@ everyone. The hand (+1 right, -1 left, 0 none) picks the strong side: the kickin
 (soccer: a low ball on the weak-foot side of the kick direction), the hitting arm (volleyball:
 a jumping hit on the other side; the serve is tossed in front of the hitting shoulder) and the
 dribbling hand (basketball; a pass across to the weak side). A weak-side contact adds WEAK
-to the touch difficulty, like a racket backhand.
+to the touch difficulty, like a racket backhand. Fatigue: play is continuous, so each player
+has a tiredness (State.p_tired, 0..1) that builds while running faster than REST_U of top speed
+(full in TIRE_UP seconds of flat-out sprinting) and wears off while slower (TIRE_DOWN seconds
+standing); top speed drops by fatigue x tiredness.
 """
 from typing import NamedTuple
 
@@ -76,6 +79,9 @@ PRED_DT = 0.05
 PRED_STEPS = 60
 WEAK = 0.3              # extra touch difficulty on the weak side (foot, hitting arm, hand)
 TOSS_SIDE = 0.2         # volleyball: the serve is held/tossed this far toward the hitting shoulder
+REST_U = 0.5            # fatigue: running above this share of top speed tires, below it recovers
+TIRE_UP = 15.0          # ... seconds of flat-out sprinting from fresh to fully tired
+TIRE_DOWN = 20.0        # ... seconds standing from fully tired to fresh
 OBS_TRAITS = True       # observe(traits=True): + own body, teammates' and opponents' heights
 
 # phases: SET = kick-off or serve about to happen, PLAY, OVER = point/goal/half decided
@@ -128,7 +134,8 @@ class State(NamedTuple):
     rim_hit: jax.Array        # the rim was touched since the last control: the shot clock is off
     bb_hold: jax.Array        # the holder holds the ball (False: dribbling)
     ot_base: jax.Array        # (2,) score when overtime began
-    body: jax.Array           # (P, 3) height, arm span, hand (+1 right, -1 left, 0 none)
+    body: jax.Array           # (P, traits.DIM) height, arm span, hand (+1 right, -1 left, 0 none), ..., fatigue
+    p_tired: jax.Array        # (P,) tiredness 0..1: top speed drops by fatigue x tiredness
 
 
 class Events(NamedTuple):
@@ -192,7 +199,7 @@ def arm(body):
 
 
 def with_bodies(sp: TeamSport, st: State, bodies) -> State:
-    """Give the players bodies ((2N, 3): team 0's players then team 1's), at a restart: a ball
+    """Give the players bodies ((2N, traits.DIM): team 0's players then team 1's), at a restart: a ball
     waiting in a server's or handler's hands moves to where that body holds it."""
     st = st._replace(body=jnp.asarray(bodies, jnp.float32))
     if sp.kind == "volleyball":
@@ -420,7 +427,7 @@ def init_state(sp: TeamSport, key, team=0) -> State:
         winner=jnp.int32(-1), reason=jnp.int32(R_NONE), point_idx=jnp.int32(0), pred=z(3), key=key,
         shot_clock=jnp.float32(sp.shot_clock), poss=jnp.int32(-1), clear=jnp.array(False),
         shot_live=jnp.array(False), shot_val=jnp.int32(0), rim_hit=jnp.array(False), bb_hold=jnp.array(False),
-        ot_base=jnp.zeros(2, jnp.int32), body=jnp.asarray(np.tile(tr.DEFAULT, (P, 1))),
+        ot_base=jnp.zeros(2, jnp.int32), body=jnp.asarray(np.tile(tr.DEFAULT, (P, 1))), p_tired=z(P),
     )
     return _update_pred(sp, place(sp, st, team, 0))
 
@@ -483,6 +490,14 @@ def _first(winner, reason, cond, w, r):
     return jnp.where(c, w, winner), jnp.where(c, r, reason)
 
 
+def _tire(sp: TeamSport, st: State, vcap):
+    """Top speeds after tiring, and the tiredness after this substep (from the current speed)."""
+    u = jnp.linalg.norm(st.p_vel, axis=1) / sp.p_vmax
+    rate = jnp.where(u > REST_U, (u - REST_U) / (1.0 - REST_U) / TIRE_UP, -(REST_U - u) / REST_U / TIRE_DOWN)
+    tired = jnp.clip(st.p_tired + rate * DT, 0.0, 1.0)
+    return vcap * (1.0 - st.body[:, 5] * st.p_tired), tired
+
+
 def _move(sp: TeamSport, st: State, act, vcap, m, grounded, setp):
     """Players run toward their desired velocity (no steering in the air) and push apart."""
     P = n_players(sp)
@@ -535,6 +550,7 @@ def substep(sp: TeamSport, st: State, act, key):
         lunge0 = jnp.zeros(P, bool)
         p_recover = st.p_recover
         vcap = jnp.full(P, sp.p_vmax)
+    vcap, p_tired = _tire(sp, st, vcap)
     grounded = st.p_z <= 0.0
     p_pos, p_vel = _move(sp, st, act, vcap, m, grounded, setp)
 
@@ -763,7 +779,7 @@ def substep(sp: TeamSport, st: State, act, key):
 
     new = st._replace(
         ball_pos=p_n, ball_vel=v_n, p_pos=p_pos, p_vel=p_vel, p_z=p_z, p_vz=p_vz, p_touch=p_touch,
-        p_recover=p_recover, holder=holder, hold_t=hold_t, last_touch=last_touch, touches=touches,
+        p_recover=p_recover, p_tired=p_tired, holder=holder, hold_t=hold_t, last_touch=last_touch, touches=touches,
         block_last=block_last, is_serve=is_serve, phase=phase, phase_t=phase_t, t=t, clock=clock, goals=goals,
         winner=jnp.where(ended, winner, st.winner), reason=jnp.where(ended, reason, st.reason),
     )
@@ -861,6 +877,7 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     p_touch = st.p_touch + DT
     p_recover = jnp.maximum(st.p_recover - DT, 0.0)
     vcap = jnp.where(is_h, jnp.where(st.bb_hold, sp.hold_vmax, sp.dribble_vmax), sp.p_vmax)
+    vcap, p_tired = _tire(sp, st, vcap)
     grounded = st.p_z <= 0.0
     p_pos, p_vel = _move(sp, st, act, vcap, jnp.ones(P), grounded, setp)
     lim = jnp.array([sp.half - sp.p_r, sp.hw - sp.p_r])
@@ -1046,7 +1063,7 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     t = jnp.where(kickoff, 0.0, st.t + DT)
     new = st._replace(
         ball_pos=p_n, ball_vel=v_n, p_pos=p_pos, p_vel=p_vel, p_z=p_z, p_vz=p_vz, p_touch=p_touch,
-        p_recover=p_recover, holder=holder, last_touch=last_touch, phase=phase, phase_t=phase_t, t=t,
+        p_recover=p_recover, p_tired=p_tired, holder=holder, last_touch=last_touch, phase=phase, phase_t=phase_t, t=t,
         clock=clock, goals=goals, winner=jnp.where(ended, winner, st.winner),
         reason=jnp.where(ended, reason, st.reason), kick_team=jnp.where(ended, nxt, st.kick_team),
         shot_clock=jnp.maximum(shot_clock, 0.0), poss=poss, clear=clear, shot_live=shot_live, shot_val=shot_val,
