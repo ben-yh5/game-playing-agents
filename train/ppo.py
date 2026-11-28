@@ -4,7 +4,11 @@ The learner always plays as player 0 (the sim is rotation-symmetric and serves
 alternate, so nothing is lost). Player 1 is the current policy or a past snapshot;
 envs are split into groups that each face one opponent per update.
 
+With --sport a,b one policy learns several sports at once: each update collects
+a rollout per sport and the policy also sees a one-hot of which sport it is playing.
+
 Run:  uv run python -m train.ppo --sport tennis --name tennis-v1
+      uv run python -m train.ppo --sport badminton,tennis --name multi-v1
 """
 import argparse
 import json
@@ -26,7 +30,7 @@ RUNS = Path(__file__).resolve().parent.parent / "runs"
 
 @dataclass
 class Config:
-    sport: str = "tennis"
+    sport: str = "tennis"           # comma-separated for a multi-sport policy
     name: str = ""
     seed: int = 0
     num_envs: int = 1024
@@ -82,10 +86,17 @@ def reset_envs(sp, key, n):
 # ---------------------------------------------------------------------------
 # rollout
 
-def make_rollout(sp, cfg: Config):
+def with_sport(obs, extra):
+    """Append the sport one-hot (empty for single-sport policies) to every observation."""
+    if extra.size == 0:
+        return obs
+    return jnp.concatenate([obs, jnp.broadcast_to(extra, obs.shape[:-1] + extra.shape)], axis=-1)
+
+
+def make_rollout(sp, cfg: Config, extra):
     G, N, T = cfg.groups, cfg.num_envs, cfg.rollout_len
     step_v = jax.vmap(partial(env_step, sp))
-    obs_v = jax.vmap(partial(env.observe, sp))
+    obs_v = jax.vmap(lambda s: with_sport(env.observe(sp, s), extra))
     opp_act = jax.vmap(nets.sample_action)          # over groups
 
     @jax.jit
@@ -192,9 +203,9 @@ def make_update(cfg: Config):
 # ---------------------------------------------------------------------------
 # evaluation against the scripted bot
 
-def make_eval(sp, cfg: Config):
+def make_eval(sp, cfg: Config, extra):
     step_v = jax.vmap(partial(env_step, sp))
-    obs_v = jax.vmap(partial(env.observe, sp))
+    obs_v = jax.vmap(lambda s: with_sport(env.observe(sp, s), extra))
     bot = jax.vmap(lambda s, k: scripted.action(sp, s, 1, k))
 
     @jax.jit
@@ -236,47 +247,60 @@ def summarize(traj):
 
 
 def train(cfg: Config, run_dir: Path | None = None, log=print):
-    sp = SPORTS[cfg.sport]
-    run_dir = run_dir or RUNS / (cfg.name or f"{cfg.sport}-{time.strftime('%Y%m%d-%H%M%S')}")
+    sports = cfg.sport.split(",")
+    multi = len(sports) > 1
+    run_dir = run_dir or RUNS / (cfg.name or f"{cfg.sport.replace(',', '+')}-{time.strftime('%Y%m%d-%H%M%S')}")
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "config.json").write_text(json.dumps(asdict(cfg), indent=2))
 
     key = jax.random.PRNGKey(cfg.seed)
     key, k_init, k_env = jax.random.split(key, 3)
-    params = nets.init_params(k_init)
+    params = nets.init_params(k_init, nets.obs_dim(sports))
     opt = adam_init(params)
-    st = reset_envs(sp, k_env, cfg.num_envs)
-    rollout, update, evaluate = make_rollout(sp, cfg), make_update(cfg), make_eval(sp, cfg)
+    extras = {s: nets.sport_features(sports, s) for s in sports}
+    states = {s: reset_envs(SPORTS[s], jax.random.fold_in(k_env, i), cfg.num_envs) for i, s in enumerate(sports)}
+    rollouts = {s: make_rollout(SPORTS[s], cfg, extras[s]) for s in sports}
+    evals = {s: make_eval(SPORTS[s], cfg, extras[s]) for s in sports}
+    update = make_update(cfg)
     rng = np.random.default_rng(cfg.seed)
+    meta = {"sport": "multi" if multi else sports[0], "sports": sports, "obs_dim": nets.obs_dim(sports)}
 
     pool = [params]
-    steps, t0 = 0, time.time()
+    steps, t0 = 0, time.time()       # steps are per sport
     for u in range(1, cfg.updates + 1):
-        opps = [params if rng.random() < cfg.latest_prob or len(pool) == 1 else pool[rng.integers(len(pool) - 1)]
-                for _ in range(cfg.groups)]
         shaping = cfg.shaping * max(0.0, 1.0 - (u - 1) / max(cfg.shaping_until, 1))
-        key, k_roll, k_upd, k_eval = jax.random.split(key, 4)
+        key, k_upd, k_eval = jax.random.split(key, 3)
         t_u = time.time()
-        st, traj, last_v = rollout(params, stack_trees(opps), st, k_roll, shaping)
+        trajs, last_vs = {}, {}
+        for i, s in enumerate(sports):
+            opps = [params if rng.random() < cfg.latest_prob or len(pool) == 1 else pool[rng.integers(len(pool) - 1)]
+                    for _ in range(cfg.groups)]
+            states[s], trajs[s], last_vs[s] = rollouts[s](params, stack_trees(opps), states[s],
+                                                          jax.random.fold_in(key, i), shaping)
+        traj = {k: jnp.concatenate([trajs[s][k] for s in sports], axis=1)
+                for k in ("obs", "act", "logp", "val", "rew", "done")}
+        last_v = jnp.concatenate([last_vs[s] for s in sports])
         params, opt, stats = update(params, opt, traj, last_v, k_upd)
         jax.block_until_ready(stats)        # jax dispatches async; sync so sps is real
         steps += cfg.num_envs * cfg.rollout_len
 
-        row = {"update": u, "steps": steps, "wall": round(time.time() - t0, 1),
-               "sps": round(cfg.num_envs * cfg.rollout_len / (time.time() - t_u)),
-               "shaping": shaping, "pool_size": len(pool), "win_rate_scripted": None,
-               **summarize(traj), **{k: float(v) for k, v in stats.items()}}
-
+        per_sport = {s: {**summarize(trajs[s]), "win_rate_scripted": None} for s in sports}
         if u % cfg.snapshot_every == 0:
             pool.append(params)
-            nets.save(run_dir / f"ckpt_{u:06d}.npz", params, {"sport": cfg.sport, "update": u, "steps": steps})
+            nets.save(run_dir / f"ckpt_{u:06d}.npz", params, {**meta, "update": u, "steps": steps})
         if cfg.eval_every and u % cfg.eval_every == 0:
-            row["win_rate_scripted"] = float(evaluate(params, k_eval))
+            for i, s in enumerate(sports):
+                per_sport[s]["win_rate_scripted"] = float(evals[s](params, jax.random.fold_in(k_eval, i)))
 
+        row = {"update": u, "steps": steps, "wall": round(time.time() - t0, 1),
+               "sps": round(len(sports) * cfg.num_envs * cfg.rollout_len / (time.time() - t_u)),
+               "shaping": shaping, "pool_size": len(pool), "per_sport": per_sport,
+               **({} if multi else per_sport[sports[0]]), **{k: float(v) for k, v in stats.items()}}
         with open(run_dir / "metrics.jsonl", "a") as f:
             f.write(json.dumps(row) + "\n")
-        log(f"[{u}] steps={steps} sps={row['sps']} win={row['win_rate']:.2f} "
-            f"hits/pt={row['hits_per_point']:.1f} vs_bot={row['win_rate_scripted']}")
+        log(f"[{u}] steps/sport={steps} sps={row['sps']} " + " ".join(
+            f"{s}: win={m['win_rate']:.2f} hits/pt={m['hits_per_point']:.1f} vs_bot={m['win_rate_scripted']}"
+            for s, m in per_sport.items()))
     return params, run_dir
 
 

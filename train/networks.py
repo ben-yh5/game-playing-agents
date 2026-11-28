@@ -27,11 +27,27 @@ def mlp(params, x):
     return x @ params[-1]["w"] + params[-1]["b"]
 
 
-def init_params(key):
+def obs_dim(sports):
+    """Env observation plus a sport one-hot when one policy plays several sports."""
+    return OBS_DIM + (len(sports) if len(sports) > 1 else 0)
+
+
+def sport_features(sports, sport):
+    if len(sports) == 1:
+        return jnp.zeros(0)
+    return jax.nn.one_hot(sports.index(sport), len(sports))
+
+
+def meta_sports(meta):
+    """Sports a checkpoint can play (older checkpoints only record "sport")."""
+    return meta.get("sports", [meta["sport"]])
+
+
+def init_params(key, in_dim=OBS_DIM):
     k1, k2 = jax.random.split(key)
     return {
-        "pi": _init_mlp(k1, (OBS_DIM, *HIDDEN, ACT_DIM), 0.01),
-        "v": _init_mlp(k2, (OBS_DIM, *HIDDEN, 1), 1.0),
+        "pi": _init_mlp(k1, (in_dim, *HIDDEN, ACT_DIM), 0.01),
+        "v": _init_mlp(k2, (in_dim, *HIDDEN, 1), 1.0),
         "log_std": jnp.full(ACT_DIM, -0.5),
     }
 
@@ -75,9 +91,9 @@ def save(path, params, meta):
 
 def load(path):
     path = Path(path)
-    template = init_params(jax.random.PRNGKey(0))
+    meta = json.loads(path.with_suffix(".json").read_text())
+    template = init_params(jax.random.PRNGKey(0), meta.get("obs_dim", OBS_DIM))
     treedef = jax.tree_util.tree_structure(template)
     with np.load(path) as f:
         leaves = [jnp.asarray(f[f"arr_{i}"]) for i in range(len(f.files))]
-    meta = json.loads(path.with_suffix(".json").read_text())
     return jax.tree_util.tree_unflatten(treedef, leaves), meta

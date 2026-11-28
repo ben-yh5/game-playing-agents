@@ -39,7 +39,9 @@ def list_agents():
     out = {name: list(BUILTIN) for name in SPORTS}
     for ck in sorted(RUNS.glob("*/ckpt_*.npz")):
         meta = json.loads(ck.with_suffix(".json").read_text())
-        out[meta["sport"]].append(f"{ck.parent.name}/{ck.stem}")
+        for sport in networks.meta_sports(meta):
+            if sport in out:
+                out[sport].append(f"{ck.parent.name}/{ck.stem}")
     return out
 
 
@@ -54,6 +56,10 @@ def list_runs():
         metrics = [json.loads(l) for l in mpath.read_text().splitlines()] if mpath.exists() else []
         runs.append({"name": d.name, "sport": meta["sport"], "meta": meta, "metrics": metrics})
     return runs
+
+
+def list_comparisons():
+    return [json.loads(p.read_text()) for p in sorted(RUNS.glob("compare-*.json"))]
 
 
 class SportSim:
@@ -119,11 +125,12 @@ class Session:
 
     def _load(self, aid):
         if aid in BUILTIN:
-            return (aid, None)
+            return (aid, None, None)
         params, meta = networks.load(RUNS / f"{aid}.npz")
-        if meta["sport"] != self.sp.name:
-            raise ValueError(f"{aid} was trained on {meta['sport']}")
-        return ("policy", params)
+        sports = networks.meta_sports(meta)
+        if self.sp.name not in sports:
+            raise ValueError(f"{aid} was trained on {', '.join(sports)}")
+        return ("policy", params, networks.sport_features(sports, self.sp.name))
 
     def _new_match(self):
         self.score = make_score(self.sp.name)
@@ -143,7 +150,7 @@ class Session:
         over = int(self.st.phase) == env.OVER
         acts = []
         obs = None
-        for i, (kind, params) in enumerate(self.agents):
+        for i, (kind, params, extra) in enumerate(self.agents):
             ki = jax.random.fold_in(k, i)
             if over or kind == "idle":
                 a = jnp.zeros(env.ACT_DIM).at[3].set(-1.0)
@@ -153,7 +160,7 @@ class Session:
                 a = scripted.random_action(ki)
             else:
                 obs = self.sim.observe(self.st) if obs is None else obs
-                a = self.sim.policy(params, obs[i], ki)
+                a = self.sim.policy(params, jnp.concatenate([obs[i], extra]), ki)
             acts.append(a)
         return jnp.stack(acts)
 
@@ -242,7 +249,7 @@ async def handle(ws):
             elif kind == "agents":
                 await ws.send(json.dumps({"type": "agents", "agents": list_agents()}))
             elif kind == "runs":
-                await ws.send(json.dumps({"type": "runs", "runs": list_runs()}))
+                await ws.send(json.dumps({"type": "runs", "runs": list_runs(), "comparisons": list_comparisons()}))
         except Exception as e:          # report to the viewer instead of dropping the socket
             await ws.send(json.dumps({"type": "error", "message": f"{type(e).__name__}: {e}"}))
             raise
