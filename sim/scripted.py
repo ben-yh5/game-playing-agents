@@ -106,9 +106,9 @@ def action(sp: Sport, st: env.State, i: int, key):
         k3, k4 = jax.random.split(jax.random.fold_in(k1, 3))
         at_net = me[0] > -sp.kitchen - 1.0
         low = ball[2] < sp.net_center + 0.15
-        drop = jax.random.bernoulli(k3, 0.6)
+        drop = jax.random.bernoulli(k3, 0.45)
         # only a ball above the knee can be sped up without flying long
-        speed_up = jax.random.bernoulli(jax.random.fold_in(k3, 1), 0.4) & (ball[2] > 0.55)
+        speed_up = jax.random.bernoulli(jax.random.fold_in(k3, 1), 0.5) & (ball[2] > 0.55)
         # dink (now and then speed it up) or drop into the kitchen; drive or put away high balls
         soft = jnp.where(at_net, low & ~speed_up, drop)
         tx = jnp.where(soft, jax.random.uniform(k4, (), minval=0.6, maxval=2.6),
@@ -116,7 +116,8 @@ def action(sp: Sport, st: env.State, i: int, key):
         ty = jax.random.uniform(k2, (), minval=-2.3, maxval=2.3)
         # soft shots: about the 45-degree speed for the distance, plus a margin for drag
         v_soft = 1.25 * jnp.sqrt(env.G * (tx - ball[0]))
-        v = jnp.where(soft, v_soft, jnp.where(at_net, 18.0, 15.0))
+        # speed-ups ~42 mph, drives ~38-45 mph (pro drives run roughly 40-60 mph)
+        v = jnp.where(soft, v_soft, jnp.where(at_net, 19.0, jax.random.uniform(k3, (), minval=17.0, maxval=20.0)))
         hz = jnp.clip((ball[2] - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
         vmax = sp.hit_vmax_low + (sp.hit_vmax_high - sp.hit_vmax_low) * hz
         speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
@@ -156,7 +157,8 @@ def action(sp: Sport, st: env.State, i: int, key):
         srv_tx = 2.6 if sp.floor_stops else 5.0 if pickle else 5.4
         tx = jnp.where(serving, srv_tx, tx)
         ty = jnp.where(serving, srv_ty, ty)
-        speed = jnp.where(serving, -0.5 if sp.floor_stops else 0.15 if pickle else -0.3, speed)
+        # pickleball serve ~40 mph (18 m/s): 8 + 12 * (a + 1) / 2
+        speed = jnp.where(serving, -0.5 if sp.floor_stops else 0.65 if pickle else -0.3, speed)
 
     # swing only once the ball is already in reach, so the aim uses the true contact point
     centre = jnp.array([me[0], me[1], sp.reach_z + st.p_z[i]])
