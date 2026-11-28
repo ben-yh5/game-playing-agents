@@ -8,6 +8,9 @@ export const C = {
   badminton: '#3f7d64',
   tennisIn: '#3e6e95',
   tennisOut: '#4f7f6a',
+  pickleIn: '#3a6a8c',
+  pickleOut: '#56806e',
+  kitchen: '#5a86a6',
   line: '#f7f7f5',
   post: '#2b2f33',
   tape: '#f7f7f5',
@@ -19,6 +22,8 @@ export const C = {
   racket: '#2b2f33',
   strings: '#f2f2ef',
   ball: '#d7e84a',
+  pickleball: '#e8e23a',
+  paddle: '#5d6670',
   shuttle: '#fafaf8',
   cork: '#d9b98c',
 };

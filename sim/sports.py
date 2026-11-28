@@ -60,6 +60,10 @@ class Sport(NamedTuple):
     recv_pos_y: float
     max_serves: int
     point_time_max: float
+    # pickleball rules (defaults leave the other sports unchanged)
+    kitchen: float = 0.0       # non-volley zone depth from the net (0 = none)
+    two_bounce: bool = False   # the return of serve must also bounce before it is hit
+    serve_lets: bool = True    # a serve that clips the net and lands in is replayed
 
 
 # Shuttle drag from terminal velocity ~6.7 m/s (Cohen et al. 2015, "The aerodynamic wall"):
@@ -104,4 +108,42 @@ TENNIS = Sport(
     max_serves=2, point_time_max=40.0,
 )
 
-SPORTS = {"badminton": BADMINTON, "tennis": TENNIS}
+# Pickleball, from the USA Pickleball Official Rulebook (rule 2) and Equipment
+# Standards Manual (2021, 2.D): court 20 x 44 ft, non-volley zone 7 ft, net 36 in at
+# the sidelines / 34 in at the centre, posts 22 ft apart; ball 72.9-75.4 mm, 22.1-26.5 g.
+# Outdoor 40-hole ball (74 mm, 26 g), Cd ~0.33 from free-flight fits at 5-13 m/s
+# (J. Lindsey, Tennis Warehouse University, "Pickleball aerodynamics"; Steyn et al. 2025
+# get 0.30): k = 0.033 /m, terminal velocity ~17 m/s (tennis ~22 m/s).
+# Lift is weak: C_L ~ 0.195 * r w / v (Steyn et al. 2025), so lift_k is scaled by 0.195
+# against the Cross & Lindsey C_L ~ r w / v used for tennis at low spin.
+# COR 0.645 is calibrated so the drop test (78 in -> 30..34 in to the top of the ball,
+# Equipment Standards 2.D.5) passes with air drag included.
+# Hollow thin shell: alpha = 2/3. Ball/court friction 0.4 is an assumption (no data found).
+_FT = 0.3048
+_PA = 3.14159265 * 0.037**2
+PICKLEBALL = Sport(
+    name="pickleball",
+    half=22 * _FT, hw=10 * _FT, net_center=34 * 0.0254,
+    # posts at 11 ft; the parabolic net is 36 in at the 10 ft sideline
+    net_post=34 * 0.0254 + 2 * 0.0254 / (10 / 11) ** 2, post_y=11 * _FT,
+    serve_near=7 * _FT, serve_far=22 * _FT,
+    ball_r=0.037, drag_k=0.5 * 1.2 * 0.33 * _PA / 0.026, lift_k=0.195 * 0.5 * 1.2 * _PA / 0.026,
+    e_floor=0.645, mu_floor=0.4, alpha=2 / 3, floor_stops=False,
+    # recommended playing area 30 x 60 ft: 8 ft behind the baselines, 5 ft beside the sidelines
+    p_vmax=5.5, p_amax=9.0, jump_v=0.0, reach_z=0.95, reach_r=1.2,
+    x_back=8 * _FT, y_side=5 * _FT,
+    # solid paddle: pro drives ~25-27 m/s, overheads a little faster
+    hit_vmin=2.0, hit_vmax_low=26.0, hit_vmax_high=30.0, hit_low_z=0.4, hit_high_z=2.0,
+    elev_min=-25.0, elev_max=60.0, az_max=35.0, spin_min=-80.0, spin_max=150.0,
+    sigma0=0.6, sigma1=3.5,
+    # underhand serve, contact below the waist (rule 4.A), so it can only go upward
+    serve_vmin=8.0, serve_vmax=20.0, serve_elev_min=0.0, serve_elev_max=35.0,
+    serve_spin_min=-30.0, serve_spin_max=100.0,
+    serve_pos_x=-(22 * _FT + 0.3), serve_pos_y=1.0, serve_contact_dx=0.3, serve_contact_z=0.7,
+    recv_pos_x=-(22 * _FT + 0.4), recv_pos_y=1.5,
+    max_serves=1, point_time_max=40.0,
+    # no service lets since 2021: a serve that clips the net and lands in is in play
+    kitchen=7 * _FT, two_bounce=True, serve_lets=False,
+)
+
+SPORTS = {"badminton": BADMINTON, "tennis": TENNIS, "pickleball": PICKLEBALL}

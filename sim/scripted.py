@@ -41,11 +41,28 @@ def action(sp: Sport, st: env.State, i: int, key):
     pred = st.pred[:2] * m
     serving = (st.phase == env.SERVE) & (st.server == i)
     incoming = (st.phase == env.RALLY) & (st.last_hitter != i) & ~st.grounded
+    pickle = sp.kitchen > 0
+    if pickle:
+        must_bounce = (st.is_serve | st.is_return) & (st.bounces == 0)
+        # volley a ball passing at a comfortable height, from behind the kitchen line
+        volley = (~must_bounce & (st.bounces == 0) & (ball[0] < 0) & (ball[2] > 0.5) & (ball[2] < 1.7)
+                  & (pred[0] < -sp.kitchen - 0.3))
+        in_kitchen = me[0] >= -sp.kitchen
 
     # --- movement target
     home = jnp.array([-3.3, 0.0]) if sp.floor_stops else jnp.array([-sp.half - 0.5, 0.0])
     if sp.floor_stops:
         target = pred + jnp.array([-0.3, 0.0])
+    elif pickle:
+        # the server stays back until the return has bounced; everyone else plays from the kitchen line
+        stay_back = (st.server == i) & ((st.phase == env.SERVE) | st.is_serve | st.is_return)
+        home = jnp.where(stay_back, jnp.array([-sp.half - 0.3, 0.0]), jnp.array([-sp.kitchen - 0.4, 0.0]))
+        dir_h = bvel[:2] / (jnp.linalg.norm(bvel[:2]) + 1e-6)
+        vh = jnp.linalg.norm(bvel[:2])
+        # meet it a little after the bounce (the ball keeps less pace than a tennis ball)
+        target = jnp.where(st.bounces == 0, pred + dir_h * jnp.clip(0.15 * vh, 0.6, 2.0), pred - dir_h * 0.8)
+        vt = ball[:2] + jnp.array([-0.5, 0.0])
+        target = jnp.where(volley, vt.at[0].set(jnp.minimum(vt[0], -sp.kitchen - 0.2)), target)
     else:
         dir_h = bvel[:2] / (jnp.linalg.norm(bvel[:2]) + 1e-6)
         # before the bounce run to where it will be ~2.5 m after bouncing; after it, meet it early
@@ -64,16 +81,35 @@ def action(sp: Sport, st: env.State, i: int, key):
         tx = jnp.where(smash, 3.5, jnp.where(deep, 5.8, 2.7))
         ty = jax.random.uniform(k2, (), minval=-1.8, maxval=1.8)
         speed = jnp.where(smash, 0.7, jnp.where(deep, 0.45, 0.05))
+    elif pickle:
+        k3, k4 = jax.random.split(jax.random.fold_in(k1, 3))
+        at_net = me[0] > -sp.kitchen - 1.0
+        low = ball[2] < sp.net_center + 0.15
+        drop = jax.random.bernoulli(k3, 0.6)
+        # only a ball above the knee can be sped up without flying long
+        speed_up = jax.random.bernoulli(jax.random.fold_in(k3, 1), 0.4) & (ball[2] > 0.55)
+        # dink (now and then speed it up) or drop into the kitchen; drive or put away high balls
+        soft = jnp.where(at_net, low & ~speed_up, drop)
+        tx = jnp.where(soft, jax.random.uniform(k4, (), minval=0.6, maxval=2.6),
+                       jax.random.uniform(k4, (), minval=4.0, maxval=5.9))
+        ty = jax.random.uniform(k2, (), minval=-2.3, maxval=2.3)
+        # soft shots: about the 45-degree speed for the distance, plus a margin for drag
+        v_soft = 1.25 * jnp.sqrt(env.G * (tx - ball[0]))
+        v = jnp.where(soft, v_soft, jnp.where(at_net, 18.0, 15.0))
+        hz = jnp.clip((ball[2] - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
+        vmax = sp.hit_vmax_low + (sp.hit_vmax_high - sp.hit_vmax_low) * hz
+        speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
+        smash = jnp.array(False)
     else:
         tx = jax.random.uniform(k1, (), minval=7.5, maxval=10.5)
         ty = jax.random.uniform(k2, (), minval=-2.8, maxval=2.8)
         speed = jnp.array(0.15)
         smash = jnp.array(False)
-    srv_ty = st.side * (1.2 if sp.floor_stops else 2.0)
-    srv_tx = 2.6 if sp.floor_stops else 5.4
+    srv_ty = st.side * (1.2 if sp.floor_stops else 1.5 if pickle else 2.0)
+    srv_tx = 2.6 if sp.floor_stops else 5.0 if pickle else 5.4
     tx = jnp.where(serving, srv_tx, tx)
     ty = jnp.where(serving, srv_ty, ty)
-    speed = jnp.where(serving, -0.5 if sp.floor_stops else -0.3, speed)
+    speed = jnp.where(serving, -0.5 if sp.floor_stops else 0.15 if pickle else -0.3, speed)
 
     # swing only once the ball is already in reach, so the aim uses the true contact point
     centre = jnp.array([me[0], me[1], sp.reach_z + st.p_z[i]])
@@ -82,11 +118,13 @@ def action(sp: Sport, st: env.State, i: int, key):
     entry = centre + to_ball / (dist + 1e-6) * jnp.minimum(dist, 0.9 * sp.reach_r)
     leaving = jnp.dot(to_ball, bvel) > 0
     in_reach = (dist < 0.75 * sp.reach_r) | ((dist < sp.reach_r) & leaving)
+    if pickle:
+        in_reach = in_reach & ~(in_kitchen & (st.bounces == 0))   # never volley from the kitchen
     contact = jnp.where(serving | in_reach, ball, entry)
     az = jnp.arctan2(ty - contact[1], tx - contact[0])
     a6 = jnp.clip(az / jnp.deg2rad(sp.az_max), -1.0, 1.0)
     a = jnp.zeros(env.ACT_DIM).at[4].set(speed).at[6].set(a6).at[7].set(0.3)
-    clearance = jnp.where(serving, 0.15, 0.3 if sp.floor_stops else 0.5)
+    clearance = jnp.where(serving, 0.15, 0.3 if sp.floor_stops else 0.15 if pickle else 0.5)
     a5 = _solve_elevation(sp, contact * jnp.array([m, m, 1.0]), a, m, tx, serving, clearance,
                           smash & ~serving)
 

@@ -31,8 +31,8 @@ PRED_STEPS = 180
 # phases
 SERVE, RALLY, OVER, PAUSE = 0, 1, 2, 3
 # reasons a point ended
-R_NONE, R_WINNER, R_OUT, R_NET, R_DOUBLE_FAULT, R_TIMEOUT = 0, 1, 2, 3, 4, 5
-REASONS = ["none", "winner", "out", "net", "double_fault", "timeout"]
+R_NONE, R_WINNER, R_OUT, R_NET, R_DOUBLE_FAULT, R_TIMEOUT, R_KITCHEN = 0, 1, 2, 3, 4, 5, 6
+REASONS = ["none", "winner", "out", "net", "double_fault", "timeout", "kitchen"]
 
 M = jnp.array([1.0, -1.0])   # player i's mirror sign
 
@@ -49,6 +49,7 @@ class State(NamedTuple):
     last_hitter: jax.Array
     bounces: jax.Array        # floor contacts since the last hit
     is_serve: jax.Array
+    is_return: jax.Array      # the ball in play is the return of serve
     net_touched: jax.Array
     grounded: jax.Array
     phase: jax.Array
@@ -158,7 +159,7 @@ def place_for_serve(sp: Sport, st: State, server, side, attempt) -> State:
         ball_pos=ball, ball_vel=jnp.zeros(3), ball_spin=jnp.zeros(3),
         p_pos=p_pos, p_vel=jnp.zeros((2, 2)), p_z=z2, p_vz=z2,
         last_hitter=jnp.int32(-1), bounces=jnp.int32(0), is_serve=jnp.array(False),
-        net_touched=jnp.array(False), grounded=jnp.array(False),
+        is_return=jnp.array(False), net_touched=jnp.array(False), grounded=jnp.array(False),
         phase=jnp.int32(SERVE), phase_t=jnp.float32(0.0),
         server=jnp.int32(server), side=jnp.int32(side), attempt=jnp.int32(attempt),
         winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
@@ -175,7 +176,8 @@ def init_state(sp: Sport, key, server=0, side=1) -> State:
     st = State(
         ball_pos=z(3), ball_vel=z(3), ball_spin=z(3), p_pos=z((2, 2)), p_vel=z((2, 2)),
         p_z=z(2), p_vz=z(2), p_swing=jnp.full(2, 9.0), last_hitter=jnp.int32(-1),
-        bounces=jnp.int32(0), is_serve=jnp.array(False), net_touched=jnp.array(False),
+        bounces=jnp.int32(0), is_serve=jnp.array(False), is_return=jnp.array(False),
+        net_touched=jnp.array(False),
         grounded=jnp.array(False), phase=jnp.int32(SERVE), phase_t=jnp.float32(0.0),
         t=jnp.float32(0.0), server=jnp.int32(server), side=jnp.int32(side),
         attempt=jnp.int32(0), winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
@@ -262,7 +264,8 @@ def substep(sp: Sport, st: State, act, key):
     if sp.floor_stops:
         bounce_ok = jnp.array(True)
     else:
-        bounce_ok = jnp.where(st.is_serve, st.bounces == 1, st.bounces <= 1)
+        must_bounce = (st.is_serve | st.is_return) if sp.two_bounce else st.is_serve
+        bounce_ok = jnp.where(must_bounce, st.bounces == 1, st.bounces <= 1)
     idx = jnp.arange(2)
     can = (rally & (st.last_hitter != idx) & (ball_side == idx) & ~st.grounded & bounce_ok
            & (act[:, 3] > 0) & (dist < sp.reach_r))
@@ -283,6 +286,7 @@ def substep(sp: Sport, st: State, act, key):
     last_hitter = jnp.where(contact, who, st.last_hitter)
     bounces = jnp.where(contact, 0, st.bounces)
     is_serve = jnp.where(do_serve, True, jnp.where(any_hit, False, st.is_serve))
+    is_return = jnp.where(do_serve, False, jnp.where(any_hit, st.is_serve, st.is_return))
     net_touched = jnp.where(contact, False, st.net_touched)
     p_swing = jnp.where(contact & (idx == who), 0.0, p_swing)
     phase = jnp.where(do_serve, RALLY, st.phase)
@@ -362,7 +366,7 @@ def substep(sp: Sport, st: State, act, key):
         # first bounce
         lose_first = first & (own_side | ~legal) & ~is_serve
         srv_fault = first & is_serve & (own_side | ~in_box)
-        srv_let = first & is_serve & in_box & net_touched
+        srv_let = first & is_serve & in_box & net_touched & sp.serve_lets
         dbl = srv_fault & (st.attempt + 1 >= sp.max_serves)
         second = bounces == 1
         w_first = jnp.where(lose_first, 1 - hitter_, -1)
@@ -380,6 +384,13 @@ def substep(sp: Sport, st: State, act, key):
     net_end = into_net & rally
     winner = jnp.where(net_end, 1 - hitter_, winner)
     reason = jnp.where(net_end, R_NET, reason)
+    if sp.kitchen > 0:
+        # volleying with the feet in the non-volley zone loses the point at once
+        volley = any_hit & (st.bounces == 0)
+        in_kitchen = jnp.abs(p_pos[hitter, 0]) <= sp.kitchen
+        k_fault = volley & in_kitchen
+        winner = jnp.where(k_fault, 1 - hitter, winner)
+        reason = jnp.where(k_fault, R_KITCHEN, reason)
     t = st.t + DT
     timeout = rally & (t > sp.point_time_max) & (winner < 0)
     winner = jnp.where(timeout, 2, winner)
@@ -393,7 +404,7 @@ def substep(sp: Sport, st: State, act, key):
     new = st._replace(
         ball_pos=ball_pos, ball_vel=ball_vel, ball_spin=ball_spin,
         p_pos=p_pos, p_vel=p_vel, p_z=p_z, p_vz=p_vz, p_swing=p_swing,
-        last_hitter=last_hitter, bounces=new_bounces, is_serve=is_serve,
+        last_hitter=last_hitter, bounces=new_bounces, is_serve=is_serve, is_return=is_return,
         net_touched=net_touched, grounded=grounded, phase=phase, phase_t=phase_t, t=t,
         attempt=attempt, winner=jnp.where(ended, winner, st.winner),
         reason=jnp.where(ended, reason, st.reason),
@@ -479,6 +490,8 @@ def observe(sp: Sport, st: State):
         bs = st.ball_spin * jnp.array([m, m, 1.0])
         pr = st.pred[:2] * m
         elig = (st.phase == RALLY) & (st.last_hitter != i) & ~st.grounded
+        # must bounce before it may be hit (the serve; also the return under the two-bounce rule)
+        must = (st.is_serve | st.is_return) if sp.two_bounce else st.is_serve
         rel = b - jnp.array([me[0], me[1], sp.reach_z + st.p_z[i]])
         out.append(jnp.concatenate([
             me / L, mv / sp.p_vmax, st.p_z[i:i + 1],
@@ -486,7 +499,7 @@ def observe(sp: Sport, st: State):
             b / jnp.array([L, L, 5.0]), bv / 30.0, bs / 300.0,
             pr / L, jnp.minimum(st.pred[2:3], 3.0) / 3.0,
             jnp.stack([
-                elig.astype(jnp.float32), st.bounces.astype(jnp.float32), st.is_serve.astype(jnp.float32),
+                elig.astype(jnp.float32), st.bounces.astype(jnp.float32), must.astype(jnp.float32),
                 (st.server == i).astype(jnp.float32), (st.phase == SERVE).astype(jnp.float32),
                 st.side.astype(jnp.float32), st.attempt.astype(jnp.float32),
                 (b[0] < 0).astype(jnp.float32), (st.phase == OVER).astype(jnp.float32),

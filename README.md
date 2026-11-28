@@ -1,11 +1,13 @@
 # game-playing-agents
 
-Self-play agents for physical racket sports (badminton and tennis singles), with a
+Self-play agents for physical racket sports (badminton, tennis and pickleball singles), with a
 3D spectator viewer.
 
 - `sim/` JAX physics and rules. Shuttle drag (terminal velocity 6.7 m/s), tennis
   drag, Magnus lift, and a friction bounce calibrated to the ITF drop test. Also
   real court dimensions, service boxes, faults and lets, and a scripted baseline bot.
+  Pickleball adds a perforated-ball drag and a drop-test-calibrated bounce, the
+  kitchen (non-volley zone), the two-bounce rule and side-out scoring.
 - `server/` websocket server that runs the sim live and streams 60 Hz frames.
 - `viewer/` Vite + Three.js viewer: indoor hall, free-fly camera, playback, training dashboard.
 - `train/` PPO self-play against a pool of past snapshots.
@@ -25,6 +27,7 @@ npm --prefix viewer run dev          # http://localhost:5173
 ```bash
 uv run python -m train.ppo --sport tennis --name tennis-v1
 uv run python -m train.ppo --sport badminton --name badminton-v1
+uv run python -m train.ppo --sport pickleball --name pickleball-v1
 ```
 
 Every option in `train/ppo.py:Config` is a flag (e.g. `--num-envs 512 --updates 500`).

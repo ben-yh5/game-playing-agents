@@ -103,6 +103,17 @@ def classify(sp, i, contact, vel, spin, landing, serve, volley):
         return "drive"
     if serve:
         return "serve"
+    if sp.name == "pickleball":
+        soft = depth < sp.kitchen + 1.0 and speed < 12
+        if volley:
+            if contact[2] > 1.4 and elev < 0:
+                return "smash"
+            return "dink volley" if soft else "volley"
+        if elev > 30 and depth > 4.0:
+            return "lob"
+        if soft:
+            return "dink" if abs(contact[0]) < sp.kitchen + 1.0 else "drop"
+        return "drive"
     w = float(np.dot(spin, np.array([-vel[1], vel[0], 0.0]) / (np.hypot(vel[0], vel[1]) + 1e-9)))
     base = "volley" if volley else ("lob" if elev > 22 else ("drop shot" if depth < 4.5 and speed < 22 else
                                     ("topspin" if w > 120 else ("slice" if w < -30 else "flat"))))

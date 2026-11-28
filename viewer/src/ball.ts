@@ -8,9 +8,33 @@ import { C, matte, shadows } from './look';
 const UP = new THREE.Vector3(0, 1, 0);
 const TRAIL_N = 36;
 
+/** perforated plastic ball: rings of dark holes on an equirectangular map */
+function holeTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 64;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, 128, 64);
+  g.fillStyle = '#4a4620';
+  for (const [lat, n] of [[0, 10], [32, 12], [-32, 12], [62, 5], [-62, 5]]) {
+    const y = 32 - (lat / 90) * 32;
+    for (let k = 0; k < n; k++) {
+      const x = ((k + (lat > 0 ? 0.5 : 0)) / n) * 128;
+      g.beginPath();
+      g.ellipse(x, y, 3.2 / Math.cos((lat * Math.PI) / 180), 3.2, 0, 0, Math.PI * 2);
+      g.fill();
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 export class BallView {
   group = new THREE.Group();
   private tennis: THREE.Mesh;
+  private pickle: THREE.Mesh;
   private shuttle = new THREE.Group();
   private trail: Line2;
   private trailGeo = new LineGeometry();
@@ -24,6 +48,9 @@ export class BallView {
   constructor() {
     this.tennis = new THREE.Mesh(new THREE.SphereGeometry(0.0335, 16, 12), matte(C.ball));
     shadows(this.tennis, true, false);
+    this.pickle = new THREE.Mesh(new THREE.SphereGeometry(0.037, 20, 14),
+      new THREE.MeshStandardMaterial({ color: C.pickleball, map: holeTexture(), roughness: 0.6 }));
+    shadows(this.pickle, true, false);
 
     const cork = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), matte(C.cork));
     const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.013, 0.07, 14, 1, true), matte(C.shuttle));
@@ -60,13 +87,14 @@ export class BallView {
       this.marks.push(m);
       this.group.add(m);
     }
-    this.group.add(this.tennis, this.shuttle, this.trail, this.marker);
+    this.group.add(this.tennis, this.pickle, this.shuttle, this.trail, this.marker);
   }
 
   setSport(name: string) {
     this.sport = name;
     this.tennis.visible = name === 'tennis';
-    this.shuttle.visible = name !== 'tennis';
+    this.pickle.visible = name === 'pickleball';
+    this.shuttle.visible = name === 'badminton';
   }
 
   setResolution(w: number, h: number) {
@@ -76,10 +104,10 @@ export class BallView {
   /** pos/vel in three coords; trail newest-first; pred = landing (three) or null. */
   update(pos: THREE.Vector3, vel: THREE.Vector3, trail: THREE.Vector3[], pred: THREE.Vector3 | null, time: number) {
     const s = this.big ? 2 : 1;
-    const obj = this.sport === 'tennis' ? this.tennis : this.shuttle;
+    const obj = this.sport === 'tennis' ? this.tennis : this.sport === 'pickleball' ? this.pickle : this.shuttle;
     obj.position.copy(pos);
     obj.scale.setScalar(s);
-    if (this.sport !== 'tennis') {
+    if (this.sport === 'badminton') {
       // cork leads: skirt (+Y) points opposite the velocity
       if (vel.lengthSq() > 0.05) this.shuttle.quaternion.setFromUnitVectors(UP, vel.clone().normalize().negate());
       else this.shuttle.quaternion.identity();
