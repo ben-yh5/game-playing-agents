@@ -1,11 +1,24 @@
-"""Hand-written baseline player: chase the predicted landing spot, aim with a solver.
+"""Hand-written player: chase the predicted landing spot, aim with a solver.
 
-Used to see the sim before any training, and as a fixed yardstick during training."""
+How it plays is set by a style: numbers in [0, 1] (0.5 is the baseline bot, the fixed
+yardstick in tournaments). Styles are what style tournaments evolve.
+  aggression  how often it goes for an attacking shot (smash, speed-up, winner) when it can
+  power       pace on its shots (faster is harder to return, and less accurate)
+  margin      how far inside the lines and above the net it aims (safe vs painting lines)
+  touch       how often it plays short (drops, dinks, pushes) instead of deep
+  width       how wide it aims, toward the sidelines
+  position    where it waits: deep behind the baseline (0) or up toward the net (1)
+"""
 import jax
 import jax.numpy as jnp
 
 from . import env
 from .sports import Sport
+
+STYLE = ("aggression", "power", "margin", "touch", "width", "position")
+DEFAULT_STYLE = jnp.full(len(STYLE), 0.5)
+AGG, POW, MAR, TOU, WID, POS = range(len(STYLE))
+DEADBAND = 0.12          # closer than this to where it wants to be, a player stands still
 
 N_ELEV = 25
 _GRID = jnp.linspace(-1.0, 1.0, N_ELEV)
@@ -43,7 +56,14 @@ def _solve_elevation(sp: Sport, contact, a, m, target_dist, serve, clearance, do
     return best(jnp.clip(coarse + _GRID * step, -1.0, 1.0))   # refine around the coarse pick
 
 
-def action(sp: Sport, st: env.State, i: int, key):
+def _lv(x, lo, mid, hi):
+    """Style value x in [0, 1] -> lo at 0, mid at 0.5 (the baseline bot), hi at 1."""
+    return jnp.where(x < 0.5, lo + (mid - lo) * 2.0 * x, mid + (hi - mid) * (2.0 * x - 1.0))
+
+
+def action(sp: Sport, st: env.State, i: int, key, style=None):
+    s = DEFAULT_STYLE if style is None else jnp.asarray(style)
+    agg, pw, mar, tou, wid, pos = (s[j] for j in range(len(STYLE)))
     m = env.M[i]
     me = st.p_pos[i] * m
     # what this player perceives: late to react to a new shot, and its own read of the landing
@@ -66,13 +86,15 @@ def action(sp: Sport, st: env.State, i: int, key):
         in_kitchen = me[0] >= -sp.kitchen
 
     # --- movement target
-    home = jnp.array([-3.3, 0.0]) if sp.floor_stops else jnp.array([-sp.half - 0.5, 0.0])
+    home = jnp.array([_lv(pos, -4.2, -3.3, -2.4) if sp.floor_stops else _lv(pos, -sp.half - 2.0, -sp.half - 0.5,
+                                                                             -sp.half + 1.5), 0.0])
     if sp.floor_stops:
         target = pred + jnp.array([-0.3, 0.0])
     elif pickle:
         # the server stays back until the return has bounced; everyone else plays from the kitchen line
         stay_back = (st.server == i) & ((st.phase == env.SERVE) | st.is_serve | st.is_return)
-        home = jnp.where(stay_back, jnp.array([-sp.half - 0.3, 0.0]), jnp.array([-sp.kitchen - 0.4, 0.0]))
+        home = jnp.where(stay_back, jnp.array([-sp.half - 0.3, 0.0]),
+                         jnp.array([_lv(pos, -sp.kitchen - 1.4, -sp.kitchen - 0.4, -sp.kitchen - 0.2), 0.0]))
         dir_h = bvel[:2] / (jnp.linalg.norm(bvel[:2]) + 1e-6)
         vh = jnp.linalg.norm(bvel[:2])
         # meet it a little after the bounce (the ball keeps less pace than a tennis ball)
@@ -80,7 +102,7 @@ def action(sp: Sport, st: env.State, i: int, key):
         vt = ball[:2] + jnp.array([-0.5, 0.0])
         target = jnp.where(volley, vt.at[0].set(jnp.minimum(vt[0], -sp.kitchen - 0.2)), target)
     elif tt:
-        home = jnp.array([-sp.half - 0.5, 0.0])
+        home = jnp.array([_lv(pos, -sp.half - 1.4, -sp.half - 0.5, -sp.half - 0.2), 0.0])
         dir_h = bvel[:2] / (jnp.linalg.norm(bvel[:2]) + 1e-6)
         vh = jnp.linalg.norm(bvel[:2])
         # stand where the ball will be shortly after its bounce on our court, a step behind it
@@ -99,32 +121,37 @@ def action(sp: Sport, st: env.State, i: int, key):
     # stand so the ball arrives on the racket side
     target = target - (centre[:2] - me)
     target = jnp.where(incoming & (pred[0] < 0.5), target, home)
-    des = (target - me) * 3.0 / sp.p_vmax
+    gap = target - me
+    des = jnp.where(jnp.linalg.norm(gap) < DEADBAND, 0.0, gap * 3.0 / sp.p_vmax)
 
     # --- shot choice
     k1, k2 = jax.random.split(jax.random.fold_in(key, i))
     if sp.floor_stops:
-        deep = jax.random.bernoulli(k1, 0.6)
-        smash = (ball[2] > 2.1) & (me[0] > -4.5) & jax.random.bernoulli(jax.random.fold_in(k1, 7), 0.8)
-        tx = jnp.where(smash, 3.5, jnp.where(deep, 5.8, 2.7))
-        ty = jax.random.uniform(k2, (), minval=-1.8, maxval=1.8)
-        speed = jnp.where(smash, 0.7, jnp.where(deep, 0.45, 0.05))
+        deep = jax.random.bernoulli(k1, _lv(tou, 0.9, 0.6, 0.25))
+        smash = ((ball[2] > _lv(agg, 2.5, 2.1, 1.9)) & (me[0] > -4.5)
+                 & jax.random.bernoulli(jax.random.fold_in(k1, 7), _lv(agg, 0.2, 0.8, 1.0)))
+        tx = jnp.where(smash, 3.5, jnp.where(deep, _lv(mar, 6.4, 5.8, 5.3), _lv(mar, 2.3, 2.7, 3.2)))
+        y_max = _lv(wid, 0.6, 1.8, 2.4) * _lv(mar, 1.08, 1.0, 0.85)
+        ty = jax.random.uniform(k2, (), minval=-y_max, maxval=y_max)
+        speed = jnp.where(smash, _lv(pw, 0.5, 0.7, 0.95), jnp.where(deep, _lv(pw, 0.25, 0.45, 0.7), 0.05))
     elif pickle:
         k3, k4 = jax.random.split(jax.random.fold_in(k1, 3))
         at_net = me[0] > -sp.kitchen - 1.0
         low = ball[2] < sp.net_center + 0.15
-        drop = jax.random.bernoulli(k3, 0.45)
+        drop = jax.random.bernoulli(k3, _lv(tou, 0.15, 0.45, 0.8))
         # only a ball above the knee can be sped up without flying long
-        speed_up = jax.random.bernoulli(jax.random.fold_in(k3, 1), 0.5) & (ball[2] > 0.55)
+        speed_up = jax.random.bernoulli(jax.random.fold_in(k3, 1), _lv(agg, 0.15, 0.5, 0.85)) & (ball[2] > 0.55)
         # dink (now and then speed it up) or drop into the kitchen; drive or put away high balls
         soft = jnp.where(at_net, low & ~speed_up, drop)
-        tx = jnp.where(soft, jax.random.uniform(k4, (), minval=0.6, maxval=2.6),
-                       jax.random.uniform(k4, (), minval=4.0, maxval=5.9))
-        ty = jax.random.uniform(k2, (), minval=-2.3, maxval=2.3)
+        tx = jnp.where(soft, jax.random.uniform(k4, (), minval=_lv(mar, 0.4, 0.6, 1.0), maxval=2.6),
+                       jax.random.uniform(k4, (), minval=4.0, maxval=_lv(mar, 6.4, 5.9, 5.3)))
+        y_max = _lv(wid, 0.8, 2.3, 2.8) * _lv(mar, 1.08, 1.0, 0.85)
+        ty = jax.random.uniform(k2, (), minval=-y_max, maxval=y_max)
         # soft shots: about the 45-degree speed for the distance, plus a margin for drag
         v_soft = 1.25 * jnp.sqrt(env.G * (tx - ball[0]))
         # speed-ups ~42 mph, drives ~38-45 mph (pro drives run roughly 40-60 mph)
-        v = jnp.where(soft, v_soft, jnp.where(at_net, 19.0, jax.random.uniform(k3, (), minval=17.0, maxval=20.0)))
+        dv = _lv(pw, -3.0, 0.0, 3.0)
+        v = jnp.where(soft, v_soft, jnp.where(at_net, 19.0, jax.random.uniform(k3, (), minval=17.0, maxval=20.0)) + dv)
         hz = jnp.clip((ball[2] - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
         vmax = sp.hit_vmax_low + (sp.hit_vmax_high - sp.hit_vmax_low) * hz
         speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
@@ -132,22 +159,31 @@ def action(sp: Sport, st: env.State, i: int, key):
     elif tt:
         k3, k4, k5 = jax.random.split(jax.random.fold_in(k1, 5), 3)
         h = ball[2] - sp.table_z
-        smash = (h > 0.45) & jax.random.bernoulli(k3, 0.7)
+        smash = (h > _lv(agg, 0.6, 0.45, 0.32)) & jax.random.bernoulli(k3, _lv(agg, 0.3, 0.7, 0.95))
         # a low ball over the table is pushed back with backspin; otherwise drive with topspin
-        push = (h < 0.2) & (ball[0] > -sp.half + 0.2) & jax.random.bernoulli(k4, 0.6)
+        push = (h < 0.2) & (ball[0] > -sp.half + 0.2) & jax.random.bernoulli(k4, _lv(tou, 0.25, 0.6, 0.9))
         tx = jnp.where(push, jax.random.uniform(k5, (), minval=0.5, maxval=1.1),
-                       jax.random.uniform(k5, (), minval=0.8, maxval=1.2))
-        ty = jax.random.uniform(k2, (), minval=-0.55, maxval=0.55)
-        v = jnp.where(smash, 18.0, jnp.where(push, 4.0, jax.random.uniform(k3, (), minval=7.0, maxval=11.0)))
+                       jax.random.uniform(k5, (), minval=0.8, maxval=_lv(mar, 1.3, 1.2, 1.0)))
+        y_max = _lv(wid, 0.25, 0.55, 0.68) * _lv(mar, 1.08, 1.0, 0.85)
+        ty = jax.random.uniform(k2, (), minval=-y_max, maxval=y_max)
+        dv = _lv(pw, -2.5, 0.0, 2.5)
+        v = jnp.where(smash, 18.0 + dv, jnp.where(push, 4.0, jax.random.uniform(k3, (), minval=7.0, maxval=11.0) + dv))
         w = jnp.where(smash, 200.0, jnp.where(push, -300.0, jax.random.uniform(k4, (), minval=300.0, maxval=650.0)))
         hz = jnp.clip((ball[2] - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
         vmax = sp.hit_vmax_low + (sp.hit_vmax_high - sp.hit_vmax_low) * hz
         speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
         spin_a = 2.0 * (w - sp.spin_min) / (sp.spin_max - sp.spin_min) - 1.0
     else:
-        tx = jax.random.uniform(k1, (), minval=7.5, maxval=10.5)
-        ty = jax.random.uniform(k2, (), minval=-2.8, maxval=2.8)
-        speed = jnp.array(0.15)
+        k3, k4 = jax.random.split(jax.random.fold_in(k1, 11))
+        # a short ball (inside the baseline) or a high one is a chance to go for a winner
+        chance = (me[0] > -sp.half + 1.0) | (ball[2] > 1.6)
+        attack = chance & jax.random.bernoulli(k3, _lv(agg, 0.0, 0.25, 0.7))
+        drop = ~attack & jax.random.bernoulli(k4, _lv(tou, 0.0, 0.05, 0.25))
+        tx = jnp.where(drop, jax.random.uniform(k1, (), minval=2.5, maxval=4.5),
+                       jax.random.uniform(k1, (), minval=7.5, maxval=_lv(mar, 11.2, 10.5, 9.5)))
+        y_max = _lv(wid, 1.5, 2.8, 3.6) * _lv(mar, 1.08, 1.0, 0.85) * jnp.where(attack, 1.15, 1.0)
+        ty = jax.random.uniform(k2, (), minval=-y_max, maxval=y_max)
+        speed = jnp.where(drop, -0.6, _lv(pw, -0.15, 0.15, 0.45) + jnp.where(attack, 0.3, 0.0))
         smash = jnp.array(False)
     if tt:
         # anywhere on the receiver's court, short or long, with back- or topspin
@@ -187,7 +223,7 @@ def action(sp: Sport, st: env.State, i: int, key):
         a5 = jnp.where(serving, _solve_elevation(sp, c, a, m, tx, True, 0.03, own_first=True),
                        _solve_elevation(sp, c, a, m, tx, False, 0.04, smash))
     else:
-        clearance = jnp.where(serving, 0.15, 0.3 if sp.floor_stops else 0.15 if pickle else 0.5)
+        clearance = jnp.where(serving, 0.15, 0.3 if sp.floor_stops else 0.15 if pickle else 0.5) * _lv(mar, 0.4, 1.0, 2.0)
         a5 = _solve_elevation(sp, contact * jnp.array([m, m, 1.0]), a, m, tx, serving, clearance,
                               smash & ~serving)
 
