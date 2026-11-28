@@ -9,10 +9,10 @@ import numpy as np
 from sim.env import ACT_DIM, OBS_DIM
 
 HIDDEN = (256, 256)
-# action noise is kept between std ~0.2 and ~0.6 (actions span -1..1): without a floor
+# action noise is kept between std ~0.05 and ~0.6 (actions span -1..1): without a floor
 # self-play collapsed to near-deterministic play (v1); an entropy bonus without a ceiling
 # drove it to near-random play (v2)
-LOG_STD_MIN = -1.6
+LOG_STD_MIN = -3.0
 LOG_STD_MAX = -0.5
 
 

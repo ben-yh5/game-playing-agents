@@ -21,7 +21,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sim import env, scripted
+from sim import env, scripted, traits as tr
 from sim.sports import SPORTS
 from train import networks as nets
 
@@ -54,6 +54,11 @@ class Config:
     eval_every: int = 25
     eval_envs: int = 128
     eval_steps: int = 400
+    # human players: random bodies (height, reach, hand, reaction, misread) and observations
+    # that include them; init from a warm-start checkpoint (e.g. train.bc)
+    traits: bool = False
+    init: str = ""
+    pg_warmup: int = 0              # first updates only fit the value function
 
 
 # ---------------------------------------------------------------------------
@@ -74,9 +79,11 @@ def env_step(sp, st, act):
     return st3, r[0], info
 
 
-def reset_envs(sp, key, n):
+def reset_envs(sp, key, n, bodies=None):
     keys = jax.random.split(key, n)
     st = jax.vmap(lambda k: env.init_state(sp, k))(keys)
+    if bodies is not None:
+        st = st._replace(body=jnp.asarray(bodies))
     # stagger the serve schedule so batches mix serving and receiving
     st = st._replace(point_idx=jnp.arange(n, dtype=jnp.int32) % 4)
     st = jax.vmap(lambda s: env.next_point(sp, s._replace(point_idx=s.point_idx - 1)))(st)
@@ -96,7 +103,7 @@ def with_sport(obs, extra):
 def make_rollout(sp, cfg: Config, extra):
     G, N, T = cfg.groups, cfg.num_envs, cfg.rollout_len
     step_v = jax.vmap(partial(env_step, sp))
-    obs_v = jax.vmap(lambda s: with_sport(env.observe(sp, s), extra))
+    obs_v = jax.vmap(lambda s: with_sport(env.observe(sp, s, traits=cfg.traits), extra))
     opp_act = jax.vmap(nets.sample_action)          # over groups
 
     @jax.jit
@@ -164,13 +171,13 @@ def make_update(cfg: Config):
         logp = nets.log_prob(params, mb["obs"], mb["act"])
         ratio = jnp.exp(logp - mb["logp"])
         adv = mb["adv"]
-        pg = -jnp.mean(jnp.minimum(ratio * adv, jnp.clip(ratio, 1 - cfg.clip, 1 + cfg.clip) * adv))
+        pg = -jnp.mean(jnp.minimum(ratio * adv, jnp.clip(ratio, 1 - cfg.clip, 1 + cfg.clip) * adv)) * mb["pg_scale"]
         vf = 0.5 * jnp.mean((nets.value(params, mb["obs"]) - mb["ret"]) ** 2)
         ent = nets.entropy(params)
         return pg + cfg.vf_coef * vf - cfg.ent_coef * ent, (pg, vf, ent)
 
     @jax.jit
-    def update(params, opt, traj, last_v, key):
+    def update(params, opt, traj, last_v, key, pg_scale=1.0):
         adv, ret = gae(traj, last_v, cfg.gamma, cfg.lam)
         flat = {k: traj[k].reshape(-1, *traj[k].shape[2:]) for k in ("obs", "act", "logp")}
         flat["adv"] = adv.reshape(-1)
@@ -185,6 +192,7 @@ def make_update(cfg: Config):
             def mb_step(c, idx):
                 params, opt = c
                 mb = {kk: v[idx] for kk, v in flat.items()}
+                mb["pg_scale"] = pg_scale
                 mb["adv"] = (mb["adv"] - mb["adv"].mean()) / (mb["adv"].std() + 1e-8)
                 (_, aux), grads = jax.value_and_grad(loss_fn, has_aux=True)(params, mb)
                 params, opt, gn = adam_step(params, grads, opt, cfg.lr, cfg.max_grad_norm)
@@ -205,12 +213,12 @@ def make_update(cfg: Config):
 
 def make_eval(sp, cfg: Config, extra):
     step_v = jax.vmap(partial(env_step, sp))
-    obs_v = jax.vmap(lambda s: with_sport(env.observe(sp, s), extra))
+    obs_v = jax.vmap(lambda s: with_sport(env.observe(sp, s, traits=cfg.traits), extra))
     bot = jax.vmap(lambda s, k: scripted.action(sp, s, 1, k))
 
     @jax.jit
-    def evaluate(params, key):
-        st = reset_envs(sp, key, cfg.eval_envs)
+    def evaluate(params, key, bodies=None):
+        st = reset_envs(sp, key, cfg.eval_envs, bodies)
 
         def body(c, _):
             st, key = c
@@ -255,15 +263,19 @@ def train(cfg: Config, run_dir: Path | None = None, log=print):
 
     key = jax.random.PRNGKey(cfg.seed)
     key, k_init, k_env = jax.random.split(key, 3)
-    params = nets.init_params(k_init, nets.obs_dim(sports))
+    in_dim = nets.obs_dim(sports) + (env.OBS_DIM_TRAITS - env.OBS_DIM if cfg.traits else 0)
+    params = nets.load(cfg.init)[0] if cfg.init else nets.init_params(k_init, in_dim)
     opt = adam_init(params)
     extras = {s: nets.sport_features(sports, s) for s in sports}
-    states = {s: reset_envs(SPORTS[s], jax.random.fold_in(k_env, i), cfg.num_envs) for i, s in enumerate(sports)}
+    rng = np.random.default_rng(cfg.seed)
+    human = lambda n: tr.sample(rng, 2 * n).reshape(n, 2, tr.DIM) if cfg.traits else None
+    states = {s: reset_envs(SPORTS[s], jax.random.fold_in(k_env, i), cfg.num_envs, human(cfg.num_envs))
+              for i, s in enumerate(sports)}
+    eval_bodies = human(cfg.eval_envs)
     rollouts = {s: make_rollout(SPORTS[s], cfg, extras[s]) for s in sports}
     evals = {s: make_eval(SPORTS[s], cfg, extras[s]) for s in sports}
     update = make_update(cfg)
-    rng = np.random.default_rng(cfg.seed)
-    meta = {"sport": "multi" if multi else sports[0], "sports": sports, "obs_dim": nets.obs_dim(sports)}
+    meta = {"sport": "multi" if multi else sports[0], "sports": sports, "obs_dim": in_dim, "traits": cfg.traits}
 
     pool = [params]
     steps, t0 = 0, time.time()       # steps are per sport
@@ -280,7 +292,7 @@ def train(cfg: Config, run_dir: Path | None = None, log=print):
         traj = {k: jnp.concatenate([trajs[s][k] for s in sports], axis=1)
                 for k in ("obs", "act", "logp", "val", "rew", "done")}
         last_v = jnp.concatenate([last_vs[s] for s in sports])
-        params, opt, stats = update(params, opt, traj, last_v, k_upd)
+        params, opt, stats = update(params, opt, traj, last_v, k_upd, 0.0 if u <= cfg.pg_warmup else 1.0)
         jax.block_until_ready(stats)        # jax dispatches async; sync so sps is real
         steps += cfg.num_envs * cfg.rollout_len
 
@@ -290,7 +302,7 @@ def train(cfg: Config, run_dir: Path | None = None, log=print):
             nets.save(run_dir / f"ckpt_{u:06d}.npz", params, {**meta, "update": u, "steps": steps})
         if cfg.eval_every and u % cfg.eval_every == 0:
             for i, s in enumerate(sports):
-                per_sport[s]["win_rate_scripted"] = float(evals[s](params, jax.random.fold_in(k_eval, i)))
+                per_sport[s]["win_rate_scripted"] = float(evals[s](params, jax.random.fold_in(k_eval, i), eval_bodies))
 
         row = {"update": u, "steps": steps, "wall": round(time.time() - t0, 1),
                "sps": round(len(sports) * cfg.num_envs * cfg.rollout_len / (time.time() - t_u)),

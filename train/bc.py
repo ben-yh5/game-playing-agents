@@ -55,10 +55,36 @@ def collect(sp, n_envs, steps, seed=0):
     return np.asarray(o), np.asarray(a), float(hits) / max(float(pts), 1.0)
 
 
-def fit(obs, act, steps=20000, batch=4096, lr=1e-3, seed=0, log=print):
+def collect_dagger(sp, params, n_envs, steps, seed):
+    """The clone plays the bot; the bot labels what the clone should have done where it went."""
+    rng = np.random.default_rng(seed)
+    step_v = jax.vmap(partial(env_step, sp))
+    obs_v = jax.vmap(partial(env.observe, sp, traits=True))
+    bot = jax.vmap(lambda s, k: jnp.stack([scripted.action(sp, s, 0, k), scripted.action(sp, s, 1, k)]))
+
+    @jax.jit
+    def run(st, key):
+        def body(c, _):
+            st, key = c
+            key, k = jax.random.split(key)
+            o = obs_v(st)
+            label = jnp.clip(bot(st, jax.random.split(k, n_envs)), -1.0, 1.0)
+            a0 = nets.policy_mean(params, o[:, 0])
+            st, _, _ = step_v(st, jnp.stack([a0, label[:, 1]], axis=1))
+            return (st, key), (o, label)
+
+        _, (o, a) = jax.lax.scan(body, (st, key), None, length=steps)
+        return o.reshape(-1, o.shape[-1]), a.reshape(-1, a.shape[-1])
+
+    o, a = run(human_envs(sp, jax.random.PRNGKey(seed), n_envs, rng), jax.random.PRNGKey(seed + 1))
+    return np.asarray(o), np.asarray(a)
+
+
+def fit(obs, act, steps=20000, batch=4096, lr=1e-3, seed=0, log=print, params=None):
     key = jax.random.PRNGKey(seed)
-    params = nets.init_params(key, obs.shape[1])
-    params["log_std"] = jnp.full(env.ACT_DIM, -2.0)
+    if params is None:
+        params = nets.init_params(key, obs.shape[1])
+        params["log_std"] = jnp.full(env.ACT_DIM, -2.0)
     opt = adam_init(params)
     obs_j, act_j = jnp.asarray(obs), jnp.asarray(act)
 
@@ -117,6 +143,7 @@ def main():
     ap.add_argument("--envs", type=int, default=2048)
     ap.add_argument("--steps", type=int, default=400)
     ap.add_argument("--fit-steps", type=int, default=20000)
+    ap.add_argument("--dagger", type=int, default=4, help="rounds of DAgger after the first fit")
     a = ap.parse_args()
     sp = SPORTS[a.sport]
     t0 = time.time()
@@ -125,6 +152,12 @@ def main():
     params = fit(obs, act, a.fit_steps)
     res = evaluate(sp, params)
     print("cloned policy vs scripted bot:", json.dumps(res))
+    for r in range(a.dagger):
+        o2, a2 = collect_dagger(sp, params, a.envs, a.steps, seed=100 + r)
+        obs, act = np.concatenate([obs, o2]), np.concatenate([act, a2])
+        params = fit(obs, act, a.fit_steps // 2, seed=r + 1, params=params, log=lambda *_: None)
+        res = evaluate(sp, params)
+        print(f"dagger round {r + 1}: {len(obs)} samples; vs scripted bot: {json.dumps(res)}")
     nets.save(Path(a.out), params, {"sport": a.sport, "sports": [a.sport], "obs_dim": int(obs.shape[1]),
                                     "traits": True, "kind": "bc", "eval": res})
     print(f"saved {a.out} ({time.time() - t0:.0f}s total)")
