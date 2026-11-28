@@ -6,6 +6,7 @@ import { Figure, type HitCue } from './figure';
 import { buildHall, type HallDims } from './hall';
 import { C, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
+import { Sound, soundsFor } from './sound';
 import type { Comparison, Ev, Frame, Run, Score, SportConsts } from './types';
 
 const WS_PORT = new URLSearchParams(location.search).get('port') ?? '8777';
@@ -35,6 +36,9 @@ sun.shadow.normalBias = 0.02;
 sun.shadow.radius = 6;
 scene.add(sun, sun.target);
 
+const sound = new Sound();
+// audio may only start after a user gesture
+for (const ev of ['pointerdown', 'keydown'] as const) window.addEventListener(ev, () => sound.start());
 const ball = new BallView();
 scene.add(ball.group);
 const rig = new Rig(camera, canvas);
@@ -232,6 +236,18 @@ for (const b of document.querySelectorAll<HTMLButtonElement>('#nav [data-nav]'))
   b.addEventListener('pointerleave', stop);
 }
 $('helpBtn').onclick = () => $('help').classList.toggle('open');
+
+const soundBtn = $('sound');
+function setSound(on: boolean) {
+  sound.setEnabled(on);
+  soundBtn.textContent = on ? 'Sound on' : 'Sound off';
+  soundBtn.classList.toggle('on', on);
+}
+soundBtn.onclick = () => setSound(!sound.enabled);
+window.addEventListener('keydown', (e) => {
+  if (e.key.toLowerCase() === 'm' && !(document.activeElement instanceof HTMLSelectElement)) setSound(!sound.enabled);
+});
+setSound(true);
 rig.setMode('broadcast');
 
 const scrub = $<HTMLInputElement>('scrub');
@@ -370,6 +386,30 @@ function cueFor(i: number, T: number): HitCue | null {
   return e ? { dt: e.t - T, pos: v3(e.pos[0], e.pos[1], e.pos[2]), serve: e.serve } : null;
 }
 
+let soundT = 0;
+const prevVel = [new THREE.Vector2(), new THREE.Vector2()];
+
+function eventSounds(from: number, to: number) {
+  const kit = soundsFor(builtSport);
+  for (const e of pb.between(from, to)) {
+    const kind = e.type as string;
+    const pos = 'pos' in e ? v3(e.pos[0], e.pos[1], e.pos[2]) : new THREE.Vector3();
+    if (kind === 'hit' || kind === 'kick' || kind === 'touch') {
+      const speed = (e as { speed?: number }).speed ?? 10;
+      sound.play(kind === 'kick' ? 'kick' : kit.hit, pos, Math.min(1.3, 0.35 + speed / 40), 1);
+    } else if (kind === 'bounce') {
+      const name = builtSport === 'table_tennis' && (e as { pos: number[] }).pos[2] < 0.5 ? 'ttFloor' : kit.bounce;
+      sound.play(name, pos, 0.7);
+    } else if (kind === 'net' || kind === 'cord') {
+      sound.play(kind, pos, 0.8);
+    } else if (kind === 'point' || kind === 'match_over') {
+      const since = pb.lastBefore('serve', e.t)?.t ?? e.t - 5;
+      const rally = pb.between(since, e.t).filter((x) => x.type === 'hit').length;
+      sound.applause(new THREE.Vector3(), kind === 'match_over' ? 1.5 : Math.min(1, rally / 14));
+    }
+  }
+}
+
 const tmpBall = new THREE.Vector3();
 const tmpVel = new THREE.Vector3();
 const clock = new THREE.Clock();
@@ -395,6 +435,20 @@ function frame() {
       const p = s.p[i];
       v3(p[0], p[1], p[2], playerPos[i]);
     }
+    // sounds for whatever the playhead just passed (not while scrubbing or at high speed)
+    const dT = T - soundT;
+    if (pb.playing && dT > 0 && dT < 0.5 && pb.speed <= 2) {
+      eventSounds(soundT, T);
+      if (soundsFor(builtSport).squeak && s.ph === 1)
+        for (const i of [0, 1]) {
+          const v = new THREE.Vector2(s.p[i][3], s.p[i][4]);
+          sound.maybeSqueak(i, playerPos[i], v.distanceTo(prevVel[i]) / dT, dT);
+          prevVel[i].copy(v);
+        }
+    }
+    soundT = T;
+    sound.setListener(camera);
+
     for (const i of [0, 1]) {
       const p = s.p[i];
       const vel = v3(p[3], p[4], 0);
