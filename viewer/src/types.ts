@@ -16,7 +16,7 @@ export interface SportConsts {
   reach_r: number;
   x_back: number;
   y_side: number;
-  // team sports (soccer_2v2, soccer_3v3, volleyball) only
+  // team sports (soccer_3v3, volleyball) only
   kind?: 'soccer' | 'volleyball';
   n?: number;            // players per team
   keeper?: boolean;      // player 0 of each team keeps goal

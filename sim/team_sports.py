@@ -86,8 +86,7 @@ class TeamSport(NamedTuple):
 # gives 4-12 m on artificial turf, i.e. ~0.07-0.2; a hard indoor floor rolls further, and
 # 0.05 puts that test at ~11 m. Boards: COR 0.6 (assumption, no data found).
 # Pitch: futsal is 40 x 20 m for 5 a side (~80 m^2 per player). Scaled by player count:
-# 3v3 on 28 x 16 m with futsal goals (3 x 2 m) and keepers; 2v2 on 20 x 12 m with small
-# 2 x 1 m goals and no keepers, as in cage/street formats.
+# 3v3 on 28 x 16 m with futsal goals (3 x 2 m) and keepers.
 _SA = 3.14159265 * 0.11**2
 _SOCCER = dict(
     kind="soccer", ball_r=0.11, drag_k=0.5 * 1.2 * 0.25 * _SA / 0.43,
@@ -99,11 +98,6 @@ _SOCCER = dict(
     e_wall=0.6, wall_t=0.85, goal_d=1.0, post_r=0.04, e_post=0.7, e_body=0.3, body_h=1.8,
     catch_r=1.1, throw_vmax=20.0, tackle_r=1.3, tackle_time=0.8, tackle_speed=0.3,
     half_len=180.0,
-)
-SOCCER_2V2 = TeamSport(
-    name="soccer_2v2", n=2, half=10.0, hw=6.0, goal_w=2.0, goal_h=1.0,
-    kick_form=((-0.45, 0.0), (-4.0, -3.0)), def_form=((-3.5, 1.0), (-7.0, -1.5)),
-    **_SOCCER,
 )
 SOCCER_3V3 = TeamSport(
     name="soccer_3v3", n=3, half=14.0, hw=8.0, goal_w=3.0, goal_h=2.0,
@@ -133,4 +127,4 @@ VOLLEYBALL = TeamSport(
     serve_z=2.55, serve_back=1.0,
 )
 
-TEAM_SPORTS = {"soccer_2v2": SOCCER_2V2, "soccer_3v3": SOCCER_3V3, "volleyball": VOLLEYBALL}
+TEAM_SPORTS = {"soccer_3v3": SOCCER_3V3, "volleyball": VOLLEYBALL}

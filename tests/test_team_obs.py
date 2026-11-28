@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 
 from sim import team_env as te
-from sim.team_sports import SOCCER_2V2, SOCCER_3V3, VOLLEYBALL
+from sim.team_sports import SOCCER_3V3, VOLLEYBALL
 
-SPORTS = [SOCCER_2V2, SOCCER_3V3, VOLLEYBALL]
+SPORTS = [SOCCER_3V3, VOLLEYBALL]
 
 
 def busy_state(sp):

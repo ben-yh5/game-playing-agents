@@ -239,5 +239,5 @@ class VolleyballScore:
 
 def make_score(sport_name):
     return {"badminton": BadmintonScore, "tennis": TennisScore, "pickleball": PickleballScore,
-            "table_tennis": TableTennisScore, "soccer_2v2": SoccerScore, "soccer_3v3": SoccerScore,
+            "table_tennis": TableTennisScore, "soccer_3v3": SoccerScore,
             "volleyball": VolleyballScore}[sport_name]()

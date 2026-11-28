@@ -18,7 +18,7 @@ A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
 Agent ids: "scripted", "random", "idle", "<run>/<checkpoint>" from runs/, or
 "evo/<run>/<season>/<player id>" for an evolved player.
 
-Team sports (soccer_2v2, soccer_3v3, volleyball; their constants carry "kind" and "n"):
+Team sports (soccer_3v3, volleyball; their constants carry "kind" and "n"):
 the match agents are one id per team, frames list all 2N players (team 0 first) and add
 hold (keeper holding the ball, -1 none) and, for soccer, clk (match clock). Hit events add
 team and a kind used for labels and animation; extra events: tackle, post, wall (soccer).

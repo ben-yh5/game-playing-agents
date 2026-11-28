@@ -5,7 +5,9 @@ import pytest
 
 from sim import team_env as te
 from sim.scoring import SoccerScore
-from sim.team_sports import SOCCER_2V2 as S2, SOCCER_3V3 as S3
+from sim.team_sports import SOCCER_3V3 as S3
+
+R1 = 4     # team 1's first outfield player (3 is its keeper)
 
 
 def idle(sp):
@@ -96,7 +98,7 @@ def test_shot_into_the_goal_scores():
     assert any_ev(seen, "goal")
     assert int(st.winner) == 0 and te.REASONS[int(st.reason)] == "goal"
     assert list(np.asarray(st.goals)) == [1, 0]
-    st, _ = play(S2, live(S2, [-7, -0.2, S2.ball_r], [-12, 0, 0]))
+    st, _ = play(S3, live(S3, [-10, -0.2, S3.ball_r], [-14, 0, 0]))
     assert int(st.winner) == 1 and list(np.asarray(st.goals)) == [0, 1]
 
 
@@ -112,31 +114,31 @@ def test_post_and_crossbar_keep_the_ball_out():
 
 
 def test_ball_rebounds_off_a_player():
-    st = live(S2, [0, 0, 0.5], [8, 0, 0])
-    st = st._replace(p_pos=st.p_pos.at[0].set(jnp.array([1.5, 0.0])))
-    st, _ = play(S2, st, seconds=0.5, stop=False)
+    st = live(S3, [0, 0, 0.5], [8, 0, 0])
+    st = st._replace(p_pos=st.p_pos.at[1].set(jnp.array([1.5, 0.0])))
+    st, _ = play(S3, st, seconds=0.5, stop=False)
     assert float(st.ball_vel[0]) < 0 and float(st.ball_pos[0]) < 1.1
 
 
 def test_kickoff_after_a_goal_and_the_halves():
-    st, _ = play(S2, live(S2, [7, 0.0, 0.4], [12, 0, 0.5]))
+    st, _ = play(S3, live(S3, [10, 0.0, 0.4], [14, 0, 0.5]))
     assert int(st.winner) == 0
-    st = te.next_point(S2, st)
+    st = te.next_point(S3, st)
     assert int(st.phase) == te.SET and int(st.kick_team) == 1, "the team that conceded kicks off"
-    np.testing.assert_allclose(np.asarray(st.ball_pos), [0, 0, S2.ball_r])
-    np.testing.assert_allclose(np.asarray(st.p_pos[2]), [0.45, 0.0], atol=1e-6)    # team 1's kicker
+    np.testing.assert_allclose(np.asarray(st.ball_pos), [0, 0, S3.ball_r])
+    np.testing.assert_allclose(np.asarray(st.p_pos[R1]), [0.45, 0.0], atol=1e-6)    # team 1's kicker
     assert list(np.asarray(st.goals)) == [1, 0] and int(st.winner) == -1
     clock = float(st.clock)
-    st, _ = play(S2, st, seconds=te.KICKOFF_DELAY + 0.1)
+    st, _ = play(S3, st, seconds=te.KICKOFF_DELAY + 0.1)
     assert int(st.phase) == te.PLAY and float(st.clock) < clock + 0.2, "the clock stopped while the ball was dead"
     # half time: the other team kicks off the second half; full time starts a new match
-    st, _ = play(S2, st._replace(clock=jnp.float32(S2.half_len - 0.2)), seconds=1.0)
+    st, _ = play(S3, st._replace(clock=jnp.float32(S3.half_len - 0.2)), seconds=1.0)
     assert int(st.winner) == 2 and te.REASONS[int(st.reason)] == "half_time"
-    st = te.next_point(S2, st)
+    st = te.next_point(S3, st)
     assert int(st.half) == 1 and int(st.kick_team) == 1 - int(st.first_kick)
-    st, _ = play(S2, st._replace(clock=jnp.float32(2 * S2.half_len - 0.2)), seconds=2.0)
+    st, _ = play(S3, st._replace(clock=jnp.float32(2 * S3.half_len - 0.2)), seconds=2.0)
     assert te.REASONS[int(st.reason)] == "full_time"
-    st = te.next_point(S2, st)
+    st = te.next_point(S3, st)
     assert int(st.half) == 0 and float(st.clock) == 0 and list(np.asarray(st.goals)) == [0, 0]
 
 
@@ -146,46 +148,46 @@ def kick_act(sp, i, speed=0.0, elev=-1.0, dirx=1.0, diry=0.0, tackle=False):
 
 
 def test_kick_goes_where_aimed_and_a_soft_touch_dribbles():
-    st = live(S2, [-2, 0, S2.ball_r], [0, 0, 0])
-    st = st._replace(p_pos=st.p_pos.at[0].set(jnp.array([-2.5, 0.0])))
-    s1, ev, _ = stepper(S2)(st, kick_act(S2, 0, speed=0.6, dirx=0.0, diry=1.0))
-    assert bool(ev.touch[0]) and int(s1.last_touch) == 0
+    st = live(S3, [-2, 0, S3.ball_r], [0, 0, 0])
+    st = st._replace(p_pos=st.p_pos.at[1].set(jnp.array([-2.5, 0.0])))
+    s1, ev, _ = stepper(S3)(st, kick_act(S3, 1, speed=0.6, dirx=0.0, diry=1.0))
+    assert bool(ev.touch[1]) and int(s1.last_touch) == 1
     assert float(s1.ball_vel[1]) > 15 and abs(float(s1.ball_vel[0])) < 3
-    s2, ev, _ = stepper(S2)(st, kick_act(S2, 0, speed=-0.9))
-    assert bool(ev.touch[0]) and 1.0 < float(s2.ball_vel[0]) < 3.5
+    s2, ev, _ = stepper(S3)(st, kick_act(S3, 1, speed=-0.9))
+    assert bool(ev.touch[1]) and 1.0 < float(s2.ball_vel[0]) < 3.5
     # team 1 kicks in its own frame: +x for it is -x in the world
-    st1 = st._replace(p_pos=st.p_pos.at[2].set(jnp.array([-1.5, 0.0])).at[0].set(jnp.array([-5.0, 3.0])))
-    s3, ev, _ = stepper(S2)(st1, kick_act(S2, 2, speed=0.0))
-    assert bool(ev.touch[2]) and float(s3.ball_vel[0]) < -5
+    st1 = st._replace(p_pos=st.p_pos.at[R1].set(jnp.array([-1.5, 0.0])).at[1].set(jnp.array([-5.0, 3.0])))
+    s3, ev, _ = stepper(S3)(st1, kick_act(S3, R1, speed=0.0))
+    assert bool(ev.touch[R1]) and float(s3.ball_vel[0]) < -5
 
 
 def test_tackle_reaches_further_than_a_kick_then_recovers():
-    st = live(S2, [0, 0, S2.ball_r], [0, 0, 0])
-    st = st._replace(p_pos=st.p_pos.at[2].set(jnp.array([1.1, 0.0])))
-    s1, ev, _ = stepper(S2)(st, kick_act(S2, 2))
-    assert not bool(ev.touch[2]), "1.1 m is beyond kicking reach"
-    s2, ev, _ = stepper(S2)(st, kick_act(S2, 2, tackle=True))
-    assert bool(ev.tackle[2]) and bool(ev.touch[2])
-    assert float(s2.p_recover[2]) > 0
+    st = live(S3, [0, 0, S3.ball_r], [0, 0, 0])
+    st = st._replace(p_pos=st.p_pos.at[R1].set(jnp.array([1.1, 0.0])))
+    s1, ev, _ = stepper(S3)(st, kick_act(S3, R1))
+    assert not bool(ev.touch[R1]), "1.1 m is beyond kicking reach"
+    s2, ev, _ = stepper(S3)(st, kick_act(S3, R1, tackle=True))
+    assert bool(ev.tackle[R1]) and bool(ev.touch[R1])
+    assert float(s2.p_recover[R1]) > 0
     # while recovering, the tackler is slow
-    run = idle(S2).at[2, 0].set(1.0)
-    s3, _ = play(S2, s2, run, seconds=0.3, stop=False)
-    assert float(jnp.linalg.norm(s3.p_vel[2])) <= S2.p_vmax * S2.tackle_speed + 1e-4
+    run = idle(S3).at[R1, 0].set(1.0)
+    s3, _ = play(S3, s2, run, seconds=0.3, stop=False)
+    assert float(jnp.linalg.norm(s3.p_vel[R1])) <= S3.p_vmax * S3.tackle_speed + 1e-4
 
 
 def test_a_dribbler_keeps_the_ball_from_most_challenges():
-    st = live(S2, [0, 0, S2.ball_r], [0, 0, 0], last_touch=jnp.int32(0))
-    st = st._replace(p_pos=st.p_pos.at[0].set(jnp.array([-0.4, 0.0])).at[2].set(jnp.array([0.5, 0.0])),
-                     p_touch=st.p_touch.at[0].set(0.1))
-    step = jax.vmap(lambda s, a: te.step(S2, s, a))
+    st = live(S3, [0, 0, S3.ball_r], [0, 0, 0], last_touch=jnp.int32(1))
+    st = st._replace(p_pos=st.p_pos.at[1].set(jnp.array([-0.4, 0.0])).at[R1].set(jnp.array([0.5, 0.0])),
+                     p_touch=st.p_touch.at[1].set(0.1))
+    step = jax.vmap(lambda s, a: te.step(S3, s, a))
     many = lambda s: jax.tree_util.tree_map(lambda x: jnp.stack([x] * 200), s)._replace(
         key=jax.random.split(jax.random.PRNGKey(0), 200))
-    acts = jnp.stack([kick_act(S2, 2, speed=0.0)] * 200)
+    acts = jnp.stack([kick_act(S3, R1, speed=0.0)] * 200)
     _, ev, _ = step(many(st), acts)
-    won = float(np.mean(np.asarray(ev.touch[:, 2])))
+    won = float(np.mean(np.asarray(ev.touch[:, R1])))
     assert abs(won - te.STEAL_KICK) < 0.1, "a challenge on a controlled ball wins it ~30% of the time"
-    _, ev, _ = step(many(st._replace(p_touch=st.p_touch.at[0].set(1.0))), acts)
-    assert np.asarray(ev.touch[:, 2]).all(), "a loose ball is always won"
+    _, ev, _ = step(many(st._replace(p_touch=st.p_touch.at[1].set(1.0))), acts)
+    assert np.asarray(ev.touch[:, R1]).all(), "a loose ball is always won"
 
 
 def test_keeper_catches_only_in_its_area_then_releases():
@@ -234,7 +236,7 @@ def test_score_counts_goals_and_calls_the_result():
     assert d.winner == 2, "a draw"
 
 
-@pytest.mark.parametrize("sp", [S2, S3])
+@pytest.mark.parametrize("sp", [S3])
 def test_env_vmaps(sp):
     keys = jax.random.split(jax.random.PRNGKey(5), 3)
     st = jax.vmap(lambda k: te.init_state(sp, k))(keys)
