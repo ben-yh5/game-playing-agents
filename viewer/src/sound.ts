@@ -1,7 +1,7 @@
 // Procedural sound effects (Web Audio, no audio files): every sound is synthesised
 // into a buffer at start-up, played through a 3D panner at the event's position, and
 // heard from the camera. A generated room impulse gives the indoor-hall reverb.
-// Ball contacts, bounces and the net only.
+// Ball contacts, bounces and the net only (and a basketball's rim and backboard).
 import * as THREE from 'three';
 
 type Synth = (t: number, rnd: () => number) => number;
@@ -54,6 +54,13 @@ const RECIPES: Record<string, [number, () => Synth]> = {
   kick: [0.14, () => mix(noiseBurst(0.01, 1800, 60), ring(120, 0.035, 0.9), ring(310, 0.015, 0.3))],
   volleyHit: [0.12, () => mix(noiseBurst(0.012, 3500, 500), ring(280, 0.025, 0.5))],
   ballThud: [0.12, () => mix(noiseBurst(0.008, 1500, 50), ring(95, 0.04, 0.7))],
+  // basketball: a hand slap on the leather; the dribble's hollow "bomp" on hardwood (the air
+  // inside rings low); a steel rim clangs with inharmonic partials; the glass board thunks
+  bbHit: [0.1, () => mix(noiseBurst(0.006, 3000, 400), ring(240, 0.02, 0.5))],
+  dribble: [0.2, () => mix(noiseBurst(0.006, 2200, 80), ring(135, 0.05, 1.0), ring(390, 0.018, 0.3))],
+  rim: [0.6, () => mix(noiseBurst(0.003, 6000, 800), ring(520, 0.25, 0.6), ring(1270, 0.12, 0.45),
+    ring(2160, 0.08, 0.3), ring(3350, 0.04, 0.15))],
+  board: [0.25, () => mix(noiseBurst(0.01, 2500, 150), ring(180, 0.06, 0.7), ring(610, 0.03, 0.3))],
   // net: a short rustle; a cord touch adds a click
   net: [0.3, () => {
     const n = noiseBurst(0.09, 1400, 250);
@@ -186,5 +193,6 @@ export function soundsFor(sport: string) {
   if (sport === 'table_tennis') return { hit: 'ttHit', bounce: 'ttTable' };
   if (sport.startsWith('soccer')) return { hit: 'kick', bounce: 'ballThud' };
   if (sport.startsWith('volleyball')) return { hit: 'volleyHit', bounce: 'ballThud' };
+  if (sport === 'basketball') return { hit: 'bbHit', bounce: 'dribble' };
   return { hit: 'tennisHit', bounce: 'tennisBounce' };
 }

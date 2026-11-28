@@ -237,7 +237,38 @@ class VolleyballScore:
                 "server": self.server, "winner": self.winner}
 
 
+class BasketballScore:
+    """FIBA 3x3 (art. 6): 1 point inside the arc, 2 behind it; the first team to 21 wins, else
+    the higher score after 10 minutes (the env runs the clock); a tie goes to overtime, won by
+    the first team to score 2 points in it."""
+
+    server = None
+
+    def __init__(self):
+        self.points = [0, 0]
+        self.ot = None             # score when overtime began
+        self.winner = None
+
+    def point(self, w, reason):
+        if self.winner is not None:
+            return
+        if reason in ("one_point", "two_points"):
+            self.points[w] += 1 if reason == "one_point" else 2
+            if self.points[w] >= 21 or (self.ot is not None and self.points[w] - self.ot[w] >= 2):
+                self.winner = w
+        elif reason == "full_time" and self.ot is None:
+            a, b = self.points
+            if a == b:
+                self.ot = list(self.points)
+            else:
+                self.winner = 0 if a > b else 1
+
+    def display(self):
+        return {"points": [str(p) for p in self.points], "games": [], "sets": None, "server": None,
+                "winner": self.winner, "ot": self.ot is not None}
+
+
 def make_score(sport_name):
     return {"badminton": BadmintonScore, "tennis": TennisScore, "pickleball": PickleballScore,
             "table_tennis": TableTennisScore, "soccer_3v3": SoccerScore,
-            "volleyball": VolleyballScore}[sport_name]()
+            "volleyball": VolleyballScore, "basketball": BasketballScore}[sport_name]()

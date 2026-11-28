@@ -9,8 +9,10 @@ export interface Sample {
   ph: number;
   p: number[][];
   pred: number[];
-  hold: number;       // team sports: keeper holding the ball (-1 none)
-  clk?: number;       // soccer match clock
+  hold: number;       // team sports: keeper (or basketball handler) holding the ball (-1 none)
+  clk?: number;       // soccer, basketball match clock
+  sc?: number;        // basketball shot clock
+  dr?: boolean;       // basketball: the handler dribbles
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -95,6 +97,8 @@ export class Playback {
       pred: a.pred,
       hold: a.hold ?? -1,
       clk: a.clk,
+      sc: a.sc,
+      dr: a.dr,
     };
   }
 

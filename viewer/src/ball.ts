@@ -82,6 +82,38 @@ function volleyTexture() {
   return t;
 }
 
+/** basketball: orange with black seams (equator, a meridian ring and two curved panels) */
+function basketballTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = C.basketball;
+  g.fillRect(0, 0, 256, 128);
+  g.strokeStyle = C.seam;
+  g.lineWidth = 2.5;
+  g.beginPath();
+  g.moveTo(0, 64);
+  g.lineTo(256, 64);
+  for (const x of [0, 128, 256]) {
+    g.moveTo(x, 0);
+    g.lineTo(x, 128);
+  }
+  g.stroke();
+  for (const x0 of [64, 192]) {
+    g.beginPath();
+    for (let y = 0; y <= 128; y += 4) {
+      const lat = ((y - 64) / 64) * (Math.PI / 2);
+      const x = x0 + 40 * Math.cos(lat) * (x0 === 64 ? 1 : -1);
+      y ? g.lineTo(x, y) : g.moveTo(x, y);
+    }
+    g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 export class BallView {
   group = new THREE.Group();
   private tennis: THREE.Mesh;
@@ -89,6 +121,7 @@ export class BallView {
   private tt: THREE.Mesh;
   private soccer: THREE.Mesh;
   private volley: THREE.Mesh;
+  private hoops: THREE.Mesh;
   private spin = new THREE.Quaternion();
   private lastPos = new THREE.Vector3();
   private shuttle = new THREE.Group();
@@ -114,6 +147,8 @@ export class BallView {
     shadows(this.soccer, true, false);
     this.volley = new THREE.Mesh(new THREE.SphereGeometry(0.1066, 28, 18), new THREE.MeshStandardMaterial({ map: volleyTexture(), roughness: 0.6 }));
     shadows(this.volley, true, false);
+    this.hoops = new THREE.Mesh(new THREE.SphereGeometry(0.12, 28, 18), new THREE.MeshStandardMaterial({ map: basketballTexture(), roughness: 0.75 }));
+    shadows(this.hoops, true, false);
 
     const cork = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), matte(C.cork));
     const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.013, 0.07, 14, 1, true), matte(C.shuttle));
@@ -150,7 +185,7 @@ export class BallView {
       this.marks.push(m);
       this.group.add(m);
     }
-    this.group.add(this.tennis, this.pickle, this.tt, this.soccer, this.volley, this.shuttle, this.trail, this.marker);
+    this.group.add(this.tennis, this.pickle, this.tt, this.soccer, this.volley, this.hoops, this.shuttle, this.trail, this.marker);
   }
 
   setSport(name: string) {
@@ -160,6 +195,7 @@ export class BallView {
     this.tt.visible = name === 'table_tennis';
     this.soccer.visible = name.startsWith('soccer');
     this.volley.visible = name === 'volleyball';
+    this.hoops.visible = name === 'basketball';
     // markers sized for a 2.7 m table instead of a court
     this.markScale = name === 'table_tennis' ? 0.3 : 1;
     this.shuttle.visible = name === 'badminton';
@@ -171,10 +207,11 @@ export class BallView {
 
   /** pos/vel in three coords; trail newest-first; pred = landing (three) or null. */
   update(pos: THREE.Vector3, vel: THREE.Vector3, trail: THREE.Vector3[], pred: THREE.Vector3 | null, time: number) {
-    const team = this.sport.startsWith('soccer') || this.sport === 'volleyball';
+    const team = this.sport.startsWith('soccer') || this.sport === 'volleyball' || this.sport === 'basketball';
     const s = this.big ? (team ? 1.4 : 2) : 1;        // team balls are big enough already
     const obj = this.sport === 'tennis' ? this.tennis : this.sport === 'pickleball' ? this.pickle
       : this.sport === 'table_tennis' ? this.tt : this.sport === 'volleyball' ? this.volley
+      : this.sport === 'basketball' ? this.hoops
       : this.sport.startsWith('soccer') ? this.soccer : this.shuttle;
     if (team) {
       // roll the ball with its motion so the panels turn

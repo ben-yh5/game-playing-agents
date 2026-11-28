@@ -16,8 +16,8 @@ export interface SportConsts {
   reach_r: number;
   x_back: number;
   y_side: number;
-  // team sports (soccer_3v3, volleyball) only
-  kind?: 'soccer' | 'volleyball';
+  // team sports (soccer_3v3, volleyball, basketball) only
+  kind?: 'soccer' | 'volleyball' | 'basketball';
   n?: number;            // players per team
   keeper?: boolean;      // player 0 of each team keeps goal
   goal_w?: number;
@@ -27,6 +27,22 @@ export interface SportConsts {
   box_x?: number;
   box_y?: number;
   net_h?: number;
+  // basketball: rim centre x, rim, backboard, 2-point arc, key, free-throw line, no-charge semicircle
+  basket_x?: number;
+  rim_z?: number;
+  rim_r?: number;
+  rim_t?: number;
+  board_x?: number;
+  board_w?: number;
+  board_z?: number;
+  board_h?: number;
+  arc_r?: number;
+  arc_y?: number;
+  key_w?: number;
+  ft_x?: number;
+  nocharge_r?: number;
+  shot_clock?: number;
+  game_len?: number;
 }
 
 export interface Frame {
@@ -37,8 +53,10 @@ export interface Frame {
   ph: number;         // 0 serve, 1 rally, 2 point over, 3 fault pause
   p: number[][];      // per player [x, y, z, vx, vy, swing]
   pred: number[];     // predicted landing x, y, seconds
-  hold?: number;      // team sports: keeper holding the ball (-1 none)
-  clk?: number;       // soccer: match clock (s)
+  hold?: number;      // team sports: keeper holding the ball, or the basketball handler (-1 none)
+  clk?: number;       // soccer, basketball: match clock (s)
+  sc?: number;        // basketball: shot clock (s)
+  dr?: boolean;       // basketball: the handler is dribbling
 }
 
 export interface Score {
@@ -49,6 +67,7 @@ export interface Score {
   winner: number | null;
   tiebreak?: boolean;
   half?: number;      // soccer
+  ot?: boolean;       // basketball: overtime
 }
 
 export type Ev =

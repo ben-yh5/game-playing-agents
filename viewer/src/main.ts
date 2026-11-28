@@ -361,11 +361,30 @@ const REASON_TEXT: Record<string, string> = {
   double_hit: 'Double contact',
   net_touch: 'Net touch',
   antenna: 'Outside the antenna',
+  one_point: '1 point',
+  two_points: '2 points',
+  shot_clock: 'Shot clock violation',
+  not_cleared: 'Not taken behind the arc',
 };
 const isTeam = () => !!sports[builtSport]?.kind;
 
 function scoreAt(T: number): Score | null {
   return pb.lastBefore('point', T)?.score ?? initScore;
+}
+
+const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+
+/** basketball: points, the game clock counting down from 10:00 (or overtime) and the shot clock */
+function renderHoopsScore(sc: Score, clk: number | undefined, shot: number | undefined) {
+  const sp = sports[builtSport];
+  const rows = [0, 1]
+    .map((i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}</small></td><td class="pts">${sc.points[i]}</td></tr>`)
+    .join('');
+  const game = sc.ot ? 'overtime' : clk !== undefined ? mmss(Math.max(0, (sp.game_len ?? 600) - clk)) : '';
+  const shotClock = shot !== undefined ? `<span class="shot-clock${shot < 4 ? ' low' : ''}">${Math.ceil(shot)}</span>` : '';
+  const html = `<table><tr><th></th><th>points</th></tr>${rows}<tr><td class="name" colspan="2"><small>${game}</small>${shotClock}</td></tr></table>`;
+  const el = $('score');
+  if (el.innerHTML !== html) el.innerHTML = html;
 }
 
 function renderTeamScore(T: number, sc: Score, clk: number | undefined) {
@@ -388,9 +407,10 @@ function renderTeamScore(T: number, sc: Score, clk: number | undefined) {
   if (el.innerHTML !== html) el.innerHTML = html;
 }
 
-function renderScore(T: number, clk?: number) {
+function renderScore(T: number, clk?: number, shot?: number) {
   const sc = scoreAt(T);
   if (!sc) return;
+  if (sports[builtSport]?.kind === 'basketball') return renderHoopsScore(sc, clk, shot);
   if (isTeam()) return renderTeamScore(T, sc, clk);
   const server = pb.lastBefore('serve', T)?.server ?? sc.server;
   const tennis = sport === 'tennis';
@@ -416,7 +436,8 @@ function renderBanner(T: number) {
     const res = over.winner === 2 ? 'A draw' : `${PLAYER_NAMES[over.winner]} wins the match`;
     html = `<div class="b">${res}<small>next match starting</small></div>`;
   } else if (pt && pt.type === 'point') {
-    const who = pt.reason === 'goal' ? `${PLAYER_NAMES[pt.winner]} scores`
+    const made = pt.reason === 'goal' || pt.reason === 'one_point' || pt.reason === 'two_points';
+    const who = made ? `${PLAYER_NAMES[pt.winner]} scores`
       : pt.winner === 2 ? (isTeam() ? `${pt.score.points.join(' – ')}` : 'no point') : `point ${PLAYER_NAMES[pt.winner]}`;
     // pickleball and table tennis have one serve, so its only service fault ends the point
     const oneServe = sport === 'pickleball' || sport === 'table_tennis';
@@ -502,6 +523,8 @@ function eventSounds(from: number, to: number) {
       sound.play(name, pos, 0.7);
     } else if (kind === 'net' || kind === 'cord') {
       sound.play(kind, pos, 0.8);
+    } else if ((kind === 'post' || kind === 'wall') && builtSport === 'basketball') {
+      sound.play(kind === 'post' ? 'rim' : 'board', pos, 0.8);
     }
   }
 }
@@ -544,11 +567,16 @@ function frame() {
       figures.forEach((f, i) => {
         const p = s.p[i];
         const vel = v3(p[3], p[4], 0);
-        const face = vel.length() > 2.5 ? playerPos[i].clone().addScaledVector(vel, 2) : tmpBall.clone();
+        const hoops = sp.kind === 'basketball';
+        // a basketball handler looks at the basket, not at the ball he is dribbling
+        const look = hoops && s.hold === i ? v3(sp.basket_x!, 0, 0) : tmpBall.clone();
+        const face = vel.length() > 2.5 ? playerPos[i].clone().addScaledVector(vel, 2) : look;
         f.updateTeam(dt, playerPos[i], vel, face, cueFor(i, T), {
-          hold: s.hold === i ? tmpBall.clone() : null,
+          hold: s.hold === i && !(hoops && s.dr) ? tmpBall.clone() : null,
           keeper: !!sp.keeper && i % perTeam === 0,
           volley: sp.kind === 'volleyball',
+          hoops,
+          dribble: hoops && s.hold === i && s.dr ? tmpBall.clone() : null,
         });
       });
     } else {
@@ -573,12 +601,13 @@ function frame() {
     const flying = s.ph === 1 && tmpVel.length() > 2;
     // height of the surface under (x, y): the table top, or the floor
     const surf = (x: number, y: number) => (Math.abs(x) <= sp.half && Math.abs(y) <= sp.hw ? sp.table_z : 0);
-    const pred = flying && sp.kind !== 'soccer' ? v3(s.pred[0], s.pred[1], surf(s.pred[0], s.pred[1])) : null;
+    const pred = flying && sp.kind !== 'soccer' && sp.kind !== 'basketball' ? v3(s.pred[0], s.pred[1], surf(s.pred[0], s.pred[1])) : null;
     ball.big = bigBall && !rig.mode.startsWith('pov');   // true size up close
     ball.update(tmpBall, tmpVel, trail, pred, elapsed);
     const marks = pb
       .between(T - 3, T)
       .filter((e) => e.type === 'bounce')
+      .filter(() => sp.kind !== 'basketball')        // no marks for every dribble
       .slice(-14)
       .map((e) => ({
         pos: v3(e.pos[0], e.pos[1], e.pos[2] > sp.table_z ? sp.table_z : 0),
@@ -587,7 +616,7 @@ function frame() {
       }));
     ball.setMarks(marks);
 
-    renderScore(T, s.clk);
+    renderScore(T, s.clk, s.sc);
     renderBanner(T);
   }
 

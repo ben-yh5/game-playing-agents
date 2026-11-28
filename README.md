@@ -14,8 +14,11 @@ Self-play agents for physical racket sports (badminton, tennis, pickleball and t
   futsal goals and keepers) inside boards, with
   rolling friction, posts, tackles and a stopped clock over two 3-minute halves; and beach
   volleyball 2v2 (8 x 16 m, 2.43 m net) with three touches, double contact, antennae, net
-  touches, blocks, rotating servers and sets to 21/15. `sim/team_scripted.py` has hand-written
-  team strategies for both (no training yet).
+  touches, blocks, rotating servers and sets to 21/15; and FIBA 3x3 basketball (15 x 11 m half
+  court, one basket with a torus rim, backboard and net, real dribble bounces, 12 s shot clock,
+  1 and 2 pointers, clearing behind the arc, games to 21 or 10 minutes) with physical shots whose
+  noise grows with distance, defender pressure and movement. `sim/team_scripted.py` has
+  hand-written team strategies for all three.
 - `server/` websocket server that runs the sim live and streams 60 Hz frames.
 - `viewer/` Vite + Three.js viewer: indoor hall, free-fly camera, playback, training dashboard.
 - `train/` PPO self-play against a pool of past snapshots.

@@ -222,16 +222,20 @@ export class Rig {
         // soccer from the side, high on the halfway line; volleyball from behind Red's end
         if (soccer) return { pos: new THREE.Vector3(0, s.half * 1.15, s.hw + s.half * 1.45), target: new THREE.Vector3(0, 0, 0) };
         if (s.kind === 'volleyball') return { pos: new THREE.Vector3(-(s.half + 9), 10, 0), target: new THREE.Vector3(0, 0.5, 0) };
+        // half court: high behind the top of the key, a little to one side, looking at the basket
+        if (s.kind === 'basketball') return { pos: new THREE.Vector3(-(s.half + 7), 8.5, 4), target: new THREE.Vector3(1.0, 1.2, 0) };
         if (tt) return { pos: new THREE.Vector3(-(s.half + 6.5), 4.6, 0), target: new THREE.Vector3(0.2, s.table_z, 0) };
         return {
           pos: new THREE.Vector3(-(s.half + (tennis ? 15 : 8.5)), tennis ? 14 : 8, 0),
           target: new THREE.Vector3(tennis ? -4.5 : -1.8, 0, 0),
         };
       case 'umpire':
+        if (s.kind === 'basketball') return { pos: ctx.dims.umpire.clone(), target: new THREE.Vector3(s.basket_x! - 1.5, 1.5, 0) };
         return { pos: ctx.dims.umpire.clone(), target: new THREE.Vector3(0, tt ? s.table_z : s.kind === 'volleyball' ? 1.2 : 0.6, 0) };
       case 'behind0':
       case 'behind1': {
-        const sg = this.mode === 'behind0' ? 1 : -1;
+        // behind a team, facing the end it attacks (in basketball both attack the one basket)
+        const sg = this.mode === 'behind0' || s.kind === 'basketball' ? 1 : -1;
         const p = this.subject;
         return {
           pos: new THREE.Vector3(p.x - sg * 3.4 * scale, (tt ? 2.0 : 2.5) * (tennis ? 1.1 : 1), p.z),

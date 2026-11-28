@@ -8,7 +8,7 @@ from typing import NamedTuple
 
 class TeamSport(NamedTuple):
     name: str
-    kind: str                # "soccer" | "volleyball"
+    kind: str                # "soccer" | "volleyball" | "basketball"
     n: int                   # players per side (static: array shapes depend on it)
     half: float              # halfway line (or net) to the end line / goal line
     hw: float                # half width
@@ -23,8 +23,8 @@ class TeamSport(NamedTuple):
     p_r: float               # body radius for player/player and ball/body contact
     p_vmax: float
     p_amax: float
-    reach_r: float           # soccer: horizontal kick reach; volleyball: reach sphere radius
-    reach_z: float           # soccer: highest contact (head); volleyball: reach sphere centre
+    reach_r: float           # soccer: horizontal kick reach; volleyball, basketball (block): reach sphere radius
+    reach_z: float           # soccer: highest contact (head); volleyball, basketball: reach sphere centre
     x_back: float            # room behind the end line (volleyball)
     y_side: float            # room beside the sideline (volleyball)
     # touches
@@ -54,7 +54,7 @@ class TeamSport(NamedTuple):
     keeper: bool = False     # player 0 of each team is a goalkeeper
     box_x: float = 0.0       # keeper area: depth from the goal line, half width
     box_y: float = 0.0
-    catch_r: float = 0.0
+    catch_r: float = 0.0     # soccer keeper; basketball: horizontal hands reach for a free ball
     throw_vmax: float = 0.0
     tackle_r: float = 0.0
     tackle_time: float = 0.0  # lunge + recovery; the lunge is the first TACKLE_LUNGE seconds
@@ -76,6 +76,43 @@ class TeamSport(NamedTuple):
     serve_elev_max: float = 0.0
     serve_z: float = 0.0     # contact height of a standing serve
     serve_back: float = 0.0  # server's distance behind the end line
+    # basketball (one basket at +x; x from the court centre)
+    basket_x: float = 0.0    # rim centre
+    rim_z: float = 0.0
+    rim_r: float = 0.0       # inner radius
+    rim_t: float = 0.0       # tube radius of the ring
+    e_rim: float = 0.0
+    board_x: float = 0.0     # backboard face
+    board_w: float = 0.0
+    board_z: float = 0.0     # bottom edge
+    board_h: float = 0.0
+    e_board: float = 0.0
+    arc_r: float = 0.0       # 2-point arc radius from the rim centre ...
+    arc_y: float = 0.0       # ... and the straight parts' distance from the centre line
+    key_w: float = 0.0       # restricted area (key) width, free-throw line distance from the end line
+    ft_x: float = 0.0
+    nocharge_r: float = 0.0
+    shot_vmin: float = 0.0
+    shot_vmax: float = 0.0
+    shot_elev_min: float = 0.0
+    shot_elev_max: float = 0.0
+    shot_z: float = 0.0      # release height of a standing shot (+ jump height)
+    shot_sig0: float = 0.0   # execution noise as a miss at the rim (m, std): base + per metre
+    shot_sig1: float = 0.0
+    shot_def: float = 0.0    # noise multiplier per unit of defender pressure ...
+    shot_move: float = 0.0   # ... per m/s of the shooter's run (beyond layup pace)
+    hold_vmax: float = 0.0   # walking pace while holding the ball (no travelling rule instead)
+    dribble_vmax: float = 0.0
+    hand_z: float = 0.0      # dribble hand height
+    push_v: float = 0.0      # dribble push speed
+    catch_top: float = 0.0   # highest catch above the feet
+    steal_r: float = 0.0
+    steal_dribble: float = 0.0  # success chance of a steal attempt on a dribble / a held ball
+    steal_hold: float = 0.0
+    attempt_cool: float = 0.0   # after a failed steal or a block attempt
+    shot_clock: float = 0.0
+    game_len: float = 0.0
+    game_to: int = 0
 
 
 # Soccer, futsal-like, indoors with boards all round so the ball never leaves play.
@@ -127,4 +164,42 @@ VOLLEYBALL = TeamSport(
     serve_z=2.55, serve_back=1.0,
 )
 
-TEAM_SPORTS = {"soccer_3v3": SOCCER_3V3, "volleyball": VOLLEYBALL}
+# Basketball 3x3, FIBA 3x3 Basketball Rules of the Game (2022, art. 1-11) and FIBA Official
+# Basketball Rules / Basketball Equipment (2024) for the basket. (Values from those documents;
+# the online copies could not be fetched here to re-check them.)
+# Half court 15 m wide x 11 m from the end line (3x3 art. 1), 2-point arc 6.75 m from the
+# rim centre with straight parts 0.90 m inside the sidelines; rim 3.05 m high, inner diameter
+# 0.45 m (0.459 max), steel ring 16-20 mm thick, inner edge 0.15 m from the backboard face;
+# backboard 1.80 x 1.05 m with its lower edge 2.90 m up and its face 1.20 m inside the end
+# line, so the rim centre is 1.20 + 0.15 + 0.225 = 1.575 m from the end line. Key 4.90 m wide,
+# free-throw line 5.80 m from the end line, no-charge semicircle 1.25 m.
+# Ball: size 7 as asked (FIBA size 7: 0.749-0.780 m round, 567-650 g; the 3x3 ball is size 6
+# with size-7 weight), r = 0.12 m, 0.62 kg. Drag C_D 0.54 (Okubo & Hubbard 2006, Sports
+# Engineering 9: 1-13): terminal velocity ~20 m/s. Bounce: dropped from 1.80 m (bottom of the
+# ball) it must rebound to 1.20-1.40 m (FIBA Equipment): COR 0.88, which with the drag on the
+# way down and up rebounds ~1.28 m (sqrt(1.30 / 1.80) = 0.85 without drag only reaches ~1.20 m).
+# Ball/rim and ball/backboard COR 0.6 (assumptions: a flexible steel ring and a glass board
+# both give a ball noticeably less bounce than the floor; no reference measurement found).
+# Shot clock 12 s, 10 minutes playing time, first to 21 wins; 1 point inside the arc, 2 behind.
+# Players (~1.95 m): sprint 7 m/s, standing reach ~2.5 m, jump ~0.5 m (3.1 m/s take-off), a
+# shot released ~2.25 m up standing (+ the jump height).
+_BA = 3.14159265 * 0.12**2
+BASKETBALL = TeamSport(
+    name="basketball", kind="basketball", n=3, half=5.5, hw=7.5,
+    ball_r=0.12, drag_k=0.5 * 1.2 * 0.54 * _BA / 0.62, e_floor=0.88, mu_floor=0.6, alpha=2 / 3, roll_k=0.03,
+    p_r=0.3, p_vmax=7.0, p_amax=7.0, reach_r=0.5, reach_z=2.45, x_back=2.0, y_side=2.0,
+    # passes: 2-14 m/s, -30 (bounce pass) to 60 degrees (lob)
+    touch_vmin=2.0, touch_vmax_low=14.0, touch_vmax_high=14.0, touch_low_z=0.0, touch_high_z=3.0,
+    elev_min=-30.0, elev_max=60.0, sigma0=1.0, sigma1=4.0, touch_cool=0.3, point_time_max=0.0,
+    e_body=0.3, body_h=2.0, catch_r=0.6, jump_v=3.1,
+    basket_x=5.5 - 1.575, rim_z=3.05, rim_r=0.225, rim_t=0.009, e_rim=0.6,
+    board_x=5.5 - 1.2, board_w=1.8, board_z=2.9, board_h=1.05, e_board=0.6,
+    arc_r=6.75, arc_y=7.5 - 0.9, key_w=4.9, ft_x=5.5 - 5.8, nocharge_r=1.25,
+    shot_vmin=4.0, shot_vmax=12.0, shot_elev_min=20.0, shot_elev_max=75.0, shot_z=2.25,
+    shot_sig0=0.06, shot_sig1=0.014, shot_def=1.2, shot_move=0.25,
+    hold_vmax=1.0, dribble_vmax=6.0, hand_z=0.85, push_v=3.0, catch_top=2.5,
+    steal_r=0.8, steal_dribble=0.06, steal_hold=0.02, attempt_cool=0.6,
+    shot_clock=12.0, game_len=600.0, game_to=21,
+)
+
+TEAM_SPORTS = {"soccer_3v3": SOCCER_3V3, "volleyball": VOLLEYBALL, "basketball": BASKETBALL}

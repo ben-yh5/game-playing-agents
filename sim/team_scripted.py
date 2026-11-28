@@ -1,4 +1,4 @@
-"""Hand-written team strategies for soccer and beach volleyball.
+"""Hand-written team strategies for soccer, beach volleyball and 3x3 basketball.
 
 Everything is worked out in the team's own frame (attacking +x), once per decision for the
 whole team, so roles are consistent: soccer picks who presses the ball, who supports or
@@ -27,6 +27,8 @@ def team_action(sp: TeamSport, st: te.State, team: int, key):
     """(N, ACT_DIM) actions for `team`'s players."""
     if sp.kind == "soccer":
         return soccer_action(sp, st, team, key)
+    if sp.kind == "basketball":
+        return basketball_action(sp, st, team, key)
     return volleyball_action(sp, st, team, key)
 
 
@@ -418,3 +420,221 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     a_srv = a_srv.at[2].set(jnp.where(take_off, 1.0, -1.0)).at[3].set(-1.0)
     acts = jnp.where(s_ok & (j == s)[:, None], a_srv[None], acts)
     return acts
+
+
+# ---------------------------------------------------------------------------
+# basketball
+
+def shot_speed(sp: TeamSport, contact, elev_deg):
+    """Launch speed (the env's shooter allows for his own drift) that sends the ball down
+    through the middle of the ring at this arc: the miss along the line to the rim, over a grid
+    of speeds, interpolated where it turns from short to long. Returns (speed, feasible)."""
+    basket = jnp.array([sp.basket_x, 0.0])
+    to = basket - contact[:2]
+    d = jnp.linalg.norm(to)
+    u = to / (d + 1e-9)
+    el = jnp.deg2rad(elev_deg)
+    speeds = jnp.linspace(sp.shot_vmin, sp.shot_vmax, 33)
+
+    def miss(s):
+        v = s * jnp.array([jnp.cos(el) * u[0], jnp.cos(el) * u[1], jnp.sin(el)])
+        traj = te.fly(sp, contact, v, 110, 0.015)
+        z = traj[:, 2]
+        z_prev = jnp.concatenate([contact[2:3], z[:-1]])
+        down = (z <= sp.rim_z) & (z_prev > sp.rim_z)
+        k = jnp.argmax(down)
+        p0 = jnp.where(k > 0, traj[k - 1], contact)
+        p1 = traj[k]
+        fr = (p0[2] - sp.rim_z) / (p0[2] - p1[2] + 1e-9)
+        xy = p0[:2] + fr * (p1[:2] - p0[:2])
+        return jnp.where(down.any(), jnp.dot(xy - contact[:2], u) - d, -d - 10.0)
+
+    m = jax.vmap(miss)(speeds)
+    long = m > 0
+    i = jnp.clip(jnp.argmax(long), 1, speeds.shape[0] - 1)
+    s = speeds[i - 1] + (speeds[i] - speeds[i - 1]) * (-m[i - 1]) / (m[i] - m[i - 1] + 1e-9)
+    ok = long.any() & ~long[0]
+    return jnp.clip(s, sp.shot_vmin, sp.shot_vmax), ok
+
+
+def shot_arc(sp: TeamSport, d):
+    """Release angle (degrees) for a shot from d metres: steep for layups, ~50 deg from range."""
+    return jnp.clip(64.0 - 2.2 * d, 48.0, 62.0)
+
+
+# open, standing make rate by distance (scripted aim; measured with the env's shot noise)
+_MAKE_D = jnp.array([0.6, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.0, 8.0, 10.0])
+_MAKE_P = jnp.array([0.1, 0.71, 0.61, 0.53, 0.44, 0.38, 0.31, 0.29, 0.28, 0.2])
+# spacing spots behind the arc: top, wings, corners
+_SPOTS = jnp.array([[-3.6, 0.0], [-1.4, 5.0], [-1.4, -5.0], [2.6, 6.9], [2.6, -6.9]])
+
+
+def make_chance(sp: TeamSport, d, pressure):
+    """Expected make rate of a shot from d metres under this defender pressure."""
+    return jnp.interp(d, _MAKE_D, _MAKE_P) / (1.0 + 1.2 * sp.shot_def * pressure)
+
+
+def _throw(a, vel_world, own_v, vmin, vmax, emin, emax):
+    """Write a throw into action slots 4..7 so the ball leaves with vel_world after the
+    thrower's own velocity is added."""
+    v = vel_world - own_v
+    s = jnp.linalg.norm(v)
+    elev = jnp.rad2deg(jnp.arcsin(jnp.clip(v[2] / (s + 1e-9), -1.0, 1.0)))
+    return _kick(a, s, elev, v[:2], vmin, vmax, emin, emax)
+
+
+def basketball_action(sp: TeamSport, st: te.State, team: int, key):
+    """3x3 half court, everything in the world frame (both teams attack the one basket).
+
+    With the ball: clear it behind the arc first when the rules ask (pass to a teammate who is
+    out there and open, else dribble out); otherwise shoot a good look (expected points from
+    distance, the arc and the nearest defender), kick it out to an open teammate with a
+    clearly better shot, or drive at the rim away from the nearest defender. Shots are jump
+    shots released near the top of the jump, layups close in; the shot clock forces a shot.
+    Off the ball, teammates space out to the most spread spots behind the arc. On a shot two
+    players crash the boards and one stays back; the first to reach a free ball goes for it.
+    Defence is man-to-man (player k of each team guards the other team's player k): on the ball
+    between the man and the basket, reaching for steals now and then and jumping to contest
+    shots; off the ball sagging toward the basket and the ball, and the nearest helper steps
+    in when a driver gets past his man."""
+    N = sp.n
+    pos, vel, pz = st.p_pos, st.p_vel, st.p_z
+    ball, bvel = st.ball_pos, st.ball_vel
+    mine = jnp.arange(team * N, team * N + N)
+    opp = jnp.arange((1 - team) * N, (1 - team) * N + N)
+    is_opp = jnp.arange(2 * N) // N != team
+    basket = jnp.array([sp.basket_x, 0.0])
+    j = jnp.arange(N)
+    k_steal, k_pass = jax.random.split(key)
+    live = st.phase == te.PLAY
+    h = st.holder
+    hc = jnp.clip(h, 0)
+    we_hold = (h >= 0) & (hc // N == team)
+    they_hold = (h >= 0) & (hc // N != team)
+    free = h < 0
+    attack = st.poss == team
+    me_pos = pos[mine]
+
+    # --- the free ball: who gets to it first (not a shot still going up or about to drop in)
+    traj = jnp.concatenate([ball[None], te.fly(sp, ball, bvel, 40, PLAN_DT)])
+    ts = jnp.arange(traj.shape[0]) * PLAN_DT
+    gap = jnp.linalg.norm(traj[None, :, :2] - pos[:, None], axis=-1) - 0.45
+    ok = (gap <= sp.p_vmax * ts[None]) & (traj[None, :, 2] > 0.3) & (traj[None, :, 2] < 2.3)
+    t_int = jnp.where(ok.any(1), ts[jnp.argmax(ok, axis=1)], 9.0)
+    t_int = t_int + jnp.where(st.p_touch < sp.touch_cool, 9.0, 0.0)       # not the passer
+    p_int = traj[jnp.argmax(ok, axis=1), :2]
+    chaser = jnp.argmin(t_int[mine])
+    chase_on = free & live & ~st.shot_live & ok[mine].any()
+    rebounding = free & (st.shot_live | st.rim_hit)
+
+    # --- offence: the handler's options
+    me = pos[hc]
+    d_rim = jnp.linalg.norm(basket - me)
+    press = te.shot_pressure(sp, pos, pz, hc, is_opp)
+    # a 2-pointer only with room to spare: the jump carries the shooter on a little
+    two = lambda q: ~te.inside_arc(sp, q + 0.4 * _unit(basket - q))
+    val = jnp.where(two(me), 2, 1)
+    ev_shot = make_chance(sp, d_rim, press) * val
+    clearing = st.clear & attack
+    recv = me_pos + vel[mine] * 0.4
+    d_pass = jnp.linalg.norm(recv - me, axis=1)
+    lane = jax.vmap(lambda r: _seg_dist(me, r, pos[opp]).min())(recv)
+    open_r = jnp.linalg.norm(recv[:, None] - pos[opp][None], axis=-1).min(1)
+    r_val = jnp.where(two(recv), 2, 1)
+    r_ev = make_chance(sp, jnp.linalg.norm(basket - recv, axis=1), jnp.clip((1.6 - open_r) / 1.0, 0.0, 1.0)) * r_val
+    can_pass = (lane > 0.8) & (d_pass > 2.0) & (d_pass < 9.0) & (mine != hc)
+    p_score = jnp.where(can_pass, jnp.where(clearing, jnp.where(r_val == 2, open_r, -9.0), r_ev), -9.0)
+    bj = jnp.argmax(p_score)
+    sc = st.shot_clock
+    airborne = pz[hc] > 0.02
+    shoot = ~clearing & ((ev_shot > jnp.where(d_rim < 2.0, 0.4, 0.56)) | (sc < 1.8))
+    shoot = shoot | airborne                       # a jump with the ball ends in a shot
+    do_pass = ~shoot & jnp.where(clearing, p_score[bj] > 1.8,
+                                 (p_score[bj] > jnp.maximum(ev_shot, 0.45) + 0.1) & (st.t > 0.5))
+
+    # shot: jump, release near the top of the jump at the solved speed
+    contact = jnp.array([me[0], me[1], pz[hc] + sp.shot_z])
+    el = shot_arc(sp, jnp.linalg.norm(basket - contact[:2]))
+    s_shot, _ = shot_speed(sp, contact, el)
+    a_shot = jnp.zeros(te.ACT_DIM).at[4].set(_enc(s_shot, sp.shot_vmin, sp.shot_vmax)) \
+        .at[5].set(_enc(el, sp.shot_elev_min, sp.shot_elev_max))
+    release = airborne & (st.p_vz[hc] < 0.6)
+    a_shot = a_shot.at[2].set(jnp.where(airborne, -1.0, 1.0)).at[3].set(jnp.where(release, 1.0, -1.0))
+    # pass: flat to the receiver's chest
+    r = recv[bj]
+    dp = jnp.linalg.norm(r - me)
+    v_p = jnp.clip(4.0 + 1.1 * dp, 6.0, 13.0)
+    e_p = 0.5 * jnp.arcsin(jnp.clip(G * dp / v_p**2, 0.0, 1.0))
+    dirp = (r - me) / (dp + 1e-9)
+    vw = v_p * jnp.array([jnp.cos(e_p) * dirp[0], jnp.cos(e_p) * dirp[1], jnp.sin(e_p)])
+    a_pass = _throw(jnp.zeros(te.ACT_DIM), vw, jnp.append(vel[hc], 0.0), sp.touch_vmin, sp.touch_vmax_low,
+                    sp.elev_min, sp.elev_max).at[3].set(0.25).at[2].set(-1.0)
+    # drive: at the rim (or out past the arc to clear), bending away from the nearest defender
+    d_def = jnp.linalg.norm(pos[opp] - me, axis=1)
+    near = pos[opp][jnp.argmin(d_def)]
+    away = _unit(me - near) * jnp.clip((1.6 - d_def.min()) / 1.6, 0.0, 1.0)
+    out = _SPOTS[jnp.argmin(jnp.linalg.norm(_SPOTS - me, axis=1) - jnp.linalg.norm(_SPOTS - near, axis=1))]
+    # layups from in front of the rim: under it, the ball can't drop through the ring
+    front = me[0] < sp.basket_x - 0.3
+    lay = jnp.where(front, basket + _unit(me - basket) * 1.2,
+                    jnp.array([sp.basket_x - 1.2, jnp.sign(me[1] + 1e-3) * 0.8]))
+    goal = jnp.where(clearing, out, lay)
+    d_dir = _unit(_unit(goal - me) + 0.9 * away)
+    stay = clearing & ~te.inside_arc(sp, me)       # cleared on the next substep
+    a_drive = jnp.zeros(te.ACT_DIM).at[0].set(d_dir[0]).at[1].set(d_dir[1]).at[3].set(-0.25).at[2].set(-1.0)
+    a_drive = jnp.where(stay, a_drive.at[0].set(0.0).at[1].set(0.0), a_drive)
+    a_hand = jnp.where(shoot, a_shot, jnp.where(do_pass, a_pass, a_drive))
+
+    # --- offence off the ball: the two most spread spots, by the cheapest assignment
+    lead = jnp.where(we_hold, hc - team * N, chaser)
+    o1, o2 = (lead + 1) % N, (lead + 2) % N
+    ref = jnp.where(we_hold, me, ball[:2])
+    S = _SPOTS.shape[0]
+    a_i, b_i = jnp.meshgrid(jnp.arange(S), jnp.arange(S), indexing="ij")
+    a_i, b_i = a_i.ravel(), b_i.ravel()
+    sa, sb = _SPOTS[a_i], _SPOTS[b_i]
+    cost = (jnp.linalg.norm(me_pos[o1] - sa, axis=1) + jnp.linalg.norm(me_pos[o2] - sb, axis=1)
+            - 2.0 * jnp.minimum(jnp.linalg.norm(sa - ref, axis=1), 5.0)
+            - 2.0 * jnp.minimum(jnp.linalg.norm(sb - ref, axis=1), 5.0)
+            - 1.0 * jnp.minimum(jnp.linalg.norm(sa - sb, axis=1), 7.0) + jnp.where(a_i == b_i, 100.0, 0.0))
+    c = jnp.argmin(cost)
+    off_t = jnp.where((j == o1)[:, None], _SPOTS[a_i[c]][None], _SPOTS[b_i[c]][None])
+    off_t = jnp.where((j == lead)[:, None], me_pos, off_t)
+
+    # --- defence: man-to-man, help on a drive
+    man = pos[opp]
+    to_b = basket - man
+    d_man = jnp.linalg.norm(to_b, axis=1)
+    on_ball = opp == h
+    gap_d = jnp.where(on_ball, jnp.where(d_man > 8.0, 1.6, 0.9), 0.0)
+    def_t = jnp.where(on_ball[:, None], man + _unit(to_b) * gap_d[:, None],
+                      man + 0.3 * to_b + 0.2 * (ref - man))
+    guard_of_h = jnp.clip(hc - (1 - team) * N, 0, N - 1)
+    beaten = they_hold & (d_rim < 3.5) & (jnp.linalg.norm(me_pos[guard_of_h] - basket) > d_rim + 0.3)
+    helper_d = jnp.where(on_ball, 1e3, jnp.linalg.norm(me_pos - (me + basket) / 2, axis=1))
+    helper = jnp.argmin(helper_d)
+    def_t = jnp.where((beaten & (j == helper))[:, None], (basket + _unit(me - basket) * 1.0)[None], def_t)
+
+    # --- rebounds: two crash, one stays back; defenders box out their man
+    far_one = jnp.argmax(jnp.linalg.norm(me_pos - basket, axis=1))
+    crash = jnp.where((j == (far_one + 1) % N)[:, None], jnp.array([sp.basket_x - 1.0, 1.3])[None],
+                      jnp.array([sp.basket_x - 1.0, -1.3])[None])
+    crash = jnp.where((j == far_one)[:, None], jnp.array([-2.5, 0.0])[None], crash)
+    box = basket + _unit(man - basket) * jnp.minimum(d_man * 0.6, 1.8)[:, None]
+    targets = jnp.where(attack, jnp.where(rebounding, crash, off_t), jnp.where(rebounding, box, def_t))
+    targets = jnp.where((chase_on & (j == chaser))[:, None], p_int[mine][chaser][None], targets)
+    lim = jnp.array([sp.half - sp.p_r, sp.hw - sp.p_r])
+    targets = jnp.clip(targets, -lim, lim)
+    des = (targets - me_pos) * 3.0 / sp.p_vmax
+
+    # defenders reach for the ball now and then, and jump at a shooter's jump
+    near_ball = jnp.linalg.norm(ball[:2] - me_pos, axis=1)
+    steal = they_hold & (near_ball < sp.steal_r * 0.9) & jax.random.bernoulli(k_steal, 0.15, (N,))
+    shooter_up = they_hold & (pz[hc] > 0.05) & (jnp.linalg.norm(me_pos - me, axis=1) < 1.5)
+    block = free & st.shot_live & ~attack & (near_ball < 1.5)
+    acts = jnp.zeros((N, te.ACT_DIM)).at[:, 3].set(jnp.where(steal | block, 1.0, -1.0))
+    acts = acts.at[:, 2].set(jnp.where(shooter_up & (pz[mine] <= 0.0), 1.0, -1.0))
+    acts = acts.at[:, 0].set(des[:, 0]).at[:, 1].set(des[:, 1])
+    hand_row = we_hold & (j == hc - team * N)
+    acts = jnp.where(hand_row[:, None], a_hand[None], acts)
+    return jnp.where(live, acts, idle_action(sp))

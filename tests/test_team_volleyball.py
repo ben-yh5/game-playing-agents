@@ -187,7 +187,7 @@ def test_env_vmaps():
 @pytest.mark.parametrize("w", [0, 1])
 def test_rewards_are_zero_sum_by_team(w):
     st = rally([0, 0, 3], [0, 0, 0])._replace(winner=jnp.int32(w))
-    ev = te.Events(*[jnp.array(False)] * 12)._replace(point_end=jnp.array(True))
+    ev = te.Events(*[jnp.array(False)] * len(te.Events._fields))._replace(point_end=jnp.array(True))
     r = np.asarray(te.rewards(V, st, ev))
     sign = 1 if w == 0 else -1
     np.testing.assert_allclose(r, [sign, sign, -sign, -sign])
