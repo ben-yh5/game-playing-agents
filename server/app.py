@@ -42,7 +42,7 @@ import jax.numpy as jnp
 import numpy as np
 import websockets
 
-from sim import env, scripted, team_env, team_scripted
+from sim import env, scripted, traits, team_env, team_scripted
 from sim.scoring import make_score
 from sim.sports import SPORTS
 from server import runs as runlib
@@ -88,6 +88,7 @@ class SportSim:
         self.sp = sp
         self.step = jax.jit(partial(env.step, sp, collect_frames=True))
         self.observe = jax.jit(partial(env.observe, sp))
+        self.observe_traits = jax.jit(partial(env.observe, sp, traits=True))
         self.start = jax.jit(lambda st, server, side: env._update_pred(sp, env.start_point(sp, st, server, side)))
         self.scripted = [jax.jit(partial(scripted.action, sp, i=i)) for i in (0, 1)]
         self.policy = jax.jit(lambda p, o, k: networks.sample_action(p, o, k))
@@ -173,28 +174,35 @@ class Session:
         self.sp = self.sim.sp
         self.key = jax.random.PRNGKey(seed)
         self.agent_ids = agent_ids
+        self.rng = np.random.default_rng()
         self.agents = [self._load(a) for a in agent_ids]
+        self.bodies = [a[4] for a in self.agents]
         self.clock = 0.0
         self._new_match()
 
     def _load(self, aid):
+        """(kind, params, extra inputs, sees its body, body)."""
         if aid in BUILTIN:
-            return (aid, None, None)
+            # built-in players get a random human body
+            return (aid, None, None, False, traits.sample(self.rng, 1)[0].tolist())
         if aid.startswith("evo/"):
             _, run, season, pid = aid.split("/")
-            if json.loads((RUNS / run / "config.json").read_text())["sport"] != self.sp.name:
+            cfg = json.loads((RUNS / run / "config.json").read_text())
+            if cfg["sport"] != self.sp.name:
                 raise ValueError(f"{aid} plays a different sport")
-            return ("evo", evolve.load_player(RUNS / run, int(season), int(pid)), None)
+            body = evolve.load_body(RUNS / run, int(season), int(pid))[0].tolist()
+            return ("evo", evolve.load_player(RUNS / run, int(season), int(pid)), None, cfg.get("traits", False), body)
         params, meta = networks.load(RUNS / f"{aid}.npz")
         sports = networks.meta_sports(meta)
         if self.sp.name not in sports:
             raise ValueError(f"{aid} was trained on {', '.join(sports)}")
-        return ("policy", params, networks.sport_features(sports, self.sp.name))
+        return ("policy", params, networks.sport_features(sports, self.sp.name), False, traits.DEFAULT.tolist())
 
     def _new_match(self):
         self.score = make_score(self.sp.name)
         self.key, k = jax.random.split(self.key)
         self.st = env.init_state(self.sp, k, server=self.score.server, side=self.score.side)
+        self.st = env.with_bodies(self.st, self.bodies)
         self.st = self.sim.start(self.st, self.score.server, self.score.side)
         self.wait = 0.0
         self.bounced = False
@@ -208,8 +216,8 @@ class Session:
         self.key, k = jax.random.split(self.key)
         over = int(self.st.phase) == env.OVER
         acts = []
-        obs = None
-        for i, (kind, params, extra) in enumerate(self.agents):
+        obs = obs_t = None
+        for i, (kind, params, extra, sees_body, _) in enumerate(self.agents):
             ki = jax.random.fold_in(k, i)
             if over or kind == "idle":
                 a = jnp.zeros(env.ACT_DIM).at[3].set(-1.0)
@@ -217,6 +225,9 @@ class Session:
                 a = self.sim.scripted[i](self.st, key=ki)
             elif kind == "random":
                 a = scripted.random_action(ki)
+            elif kind == "evo" and sees_body:
+                obs_t = self.sim.observe_traits(self.st) if obs_t is None else obs_t
+                a = self.sim.evo(params, obs_t[i])
             elif kind == "evo":
                 obs = self.sim.observe(self.st) if obs is None else obs
                 a = self.sim.evo(params, obs[i])
@@ -517,7 +528,8 @@ async def handle(ws):
                 make = TeamSession if msg["sport"] in TEAM_SPORTS else Session
                 session = make(msg["sport"], msg["agents"], seed=int(msg.get("seed", 0)))
                 await ws.send(json.dumps({"type": "match", "sport": msg["sport"], "agents": msg["agents"],
-                                          "score": session.score.display()}))
+                                          "score": session.score.display(),
+                                          "bodies": getattr(session, "bodies", None)}))
             elif kind == "pull" and session is not None:
                 frames, events = session.advance(int(msg.get("n", 60)))
                 await ws.send(json.dumps({"type": "frames", "frames": frames, "events": events}))

@@ -100,6 +100,18 @@ interface Foot {
 }
 
 export class Figure {
+  // body dimensions: the module constants scaled by this player's height (arms by arm span)
+  private THIGH = THIGH;
+  private SHIN = SHIN;
+  private ANKLE = ANKLE;
+  private UPPER = UPPER;
+  private FORE = FORE;
+  private TORSO = TORSO;
+  private SHOULDER = SHOULDER;
+  private HIP = HIP;
+  private STAND = STAND;
+  /** +1 right-handed, -1 left-handed: a lefty is the mirror image of a righty */
+  private hand = 1;
   root = new THREE.Group();
   private bones: Record<string, Bone> = {};
   private head: THREE.Mesh;
@@ -115,22 +127,31 @@ export class Figure {
   private phase = 0;
   private team: boolean;
 
-  constructor(shirt: string, sport: string) {
+  constructor(shirt: string, sport: string, bodyDims?: { height: number; span: number; hand: number }) {
+    if (bodyDims) {
+      const s = bodyDims.height / 1.75;
+      const a = bodyDims.span / 1.75;
+      [this.THIGH, this.SHIN, this.ANKLE, this.TORSO, this.SHOULDER, this.HIP] =
+        [THIGH * s, SHIN * s, ANKLE * s, TORSO * s, SHOULDER * s, HIP * s];
+      [this.UPPER, this.FORE] = [UPPER * a, FORE * a];
+      this.STAND = this.ANKLE + this.THIGH + this.SHIN - 0.02 * s;
+      this.hand = bodyDims.hand < 0 ? -1 : 1;
+    }
     const b = (name: string, bone: Bone) => {
       this.bones[name] = bone;
       this.root.add(bone.mesh);
     };
-    b('torso', new Bone(0.15, TORSO + 0.08, shirt, 1.25, 0.75));
+    b('torso', new Bone(0.15, this.TORSO + 0.08, shirt, 1.25, 0.75));
     b('hips', new Bone(0.13, 0.22, C.shorts, 1.45, 0.9));
     b('neck', new Bone(0.045, 0.14, C.skin));
     for (const s of ['L', 'R']) {
-      b(`thigh${s}`, new Bone(0.075, THIGH, C.shorts));
-      b(`shin${s}`, new Bone(0.058, SHIN, C.skin));
-      b(`upper${s}`, new Bone(0.05, UPPER, shirt));
-      b(`fore${s}`, new Bone(0.042, FORE, C.skin));
+      b(`thigh${s}`, new Bone(0.075, this.THIGH, C.shorts));
+      b(`shin${s}`, new Bone(0.058, this.SHIN, C.skin));
+      b(`upper${s}`, new Bone(0.05, this.UPPER, shirt));
+      b(`fore${s}`, new Bone(0.042, this.FORE, C.skin));
     }
     this.head = new THREE.Mesh(new THREE.SphereGeometry(0.11, 20, 14), matte(C.skin));
-    this.head.scale.set(1, 1.12, 1.05);
+    this.head.scale.set(1, 1.12, 1.05).multiplyScalar(this.STAND / STAND);
     this.hands = [0, 1].map(() => new THREE.Mesh(new THREE.SphereGeometry(0.045, 12, 8), matte(C.skin)));
     this.shoes = [0, 1].map(() => {
       const m = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), matte(C.shoe));
@@ -237,7 +258,8 @@ export class Figure {
    * pos: feet position in three coords (y = jump height); vel: horizontal velocity (three x/z);
    * face: point to face (usually the opponent); cue: the nearest swing for this player.
    */
-  update(dt: number, pos: THREE.Vector3, vel: THREE.Vector3, face: THREE.Vector3, cue: HitCue | null, sport: string) {
+  update(dt: number, pos: THREE.Vector3, vel: THREE.Vector3, face: THREE.Vector3, cue: HitCue | null, sport: string,
+         hold: THREE.Vector3 | null = null) {
     const tennis = sport === 'tennis';
     const ground = new THREE.Vector3(pos.x, 0, pos.z);
     const speed = Math.hypot(vel.x, vel.z);
@@ -252,7 +274,7 @@ export class Figure {
     this.yaw += d * Math.min(1, dt * 6);
     const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     this.facing.copy(fwd);
-    const right = new THREE.Vector3().crossVectors(fwd, UP);
+    const right = new THREE.Vector3().crossVectors(fwd, UP).multiplyScalar(this.hand);
 
     // ---- which swing, and where we are in it
     let swing: Swing | null = null;
@@ -260,7 +282,7 @@ export class Figure {
     let w = 0;                 // weight around contact (lean / crouch)
     if (cue) {
       s = -cue.dt;
-      swing = this.swingType(cue, ground, ground.clone().setY(pos.y + STAND), right, tennis);
+      swing = this.swingType(cue, ground, ground.clone().setY(pos.y + this.STAND), right, tennis);
       w = Math.exp(-((s / 0.22) ** 2));
     }
 
@@ -271,12 +293,12 @@ export class Figure {
     const crouch = 0.07 + 0.05 * k + w * (0.12 * far + 0.25 * low);
     this.phase += dt * (4 + speed * 2.4);
     const bob = air ? 0 : Math.abs(Math.sin(this.phase)) * 0.025 * k;
-    const pelvis = ground.clone().setY(pos.y + STAND - crouch + bob);
+    const pelvis = ground.clone().setY(pos.y + this.STAND - crouch + bob);
 
     const lean = new THREE.Vector3().addScaledVector(fwd, 0.18 + 0.1 * k).addScaledVector(vel, 0.03);
     if (cue && far > 0) lean.addScaledVector(toBall.clone().normalize(), w * far * 0.7);
     const spine = UP.clone().add(lean).normalize();
-    const chest = pelvis.clone().addScaledVector(spine, TORSO);
+    const chest = pelvis.clone().addScaledVector(spine, this.TORSO);
 
     // shoulder turn (radians, + turns the chest left)
     let twist = 0;
@@ -293,10 +315,10 @@ export class Figure {
     const tq = new THREE.Quaternion().setFromAxisAngle(UP, twist);
     const rTw = right.clone().applyQuaternion(tq);
     const fTw = fwd.clone().applyQuaternion(tq);
-    const shL = chest.clone().addScaledVector(rTw, -SHOULDER).addScaledVector(spine, -0.04);
-    const shR = chest.clone().addScaledVector(rTw, SHOULDER).addScaledVector(spine, -0.04);
-    const hipL = pelvis.clone().addScaledVector(right, -HIP);
-    const hipR = pelvis.clone().addScaledVector(right, HIP);
+    const shL = chest.clone().addScaledVector(rTw, -this.SHOULDER).addScaledVector(spine, -0.04);
+    const shR = chest.clone().addScaledVector(rTw, this.SHOULDER).addScaledVector(spine, -0.04);
+    const hipL = pelvis.clone().addScaledVector(right, -this.HIP);
+    const hipR = pelvis.clone().addScaledVector(right, this.HIP);
 
     // ---- feet: plant, and step toward a home under the hips (lunge toward far balls)
     const homes = [-1, 1].map((sd, i) => {
@@ -345,13 +367,13 @@ export class Figure {
     const end = new THREE.Vector3();
     [hipL, hipR].forEach((hip, i) => {
       const side = i ? 'R' : 'L';
-      const ankle = this.feet[i].pos.clone().setY(this.feet[i].pos.y + ANKLE);
+      const ankle = this.feet[i].pos.clone().setY(this.feet[i].pos.y + this.ANKLE);
       const pole = fwd.clone().addScaledVector(right, (i ? 1 : -1) * 0.15);
-      ik(hip, ankle, THIGH, SHIN, pole, joint, end);
+      ik(hip, ankle, this.THIGH, this.SHIN, pole, joint, end);
       this.bones[`thigh${side}`].place(hip, joint);
       this.bones[`shin${side}`].place(joint, end);
       const shoe = this.shoes[i];
-      shoe.position.copy(end).setY(end.y - ANKLE + 0.045).addScaledVector(fwd, 0.04);
+      shoe.position.copy(end).setY(end.y - this.ANKLE + 0.045).addScaledVector(fwd, 0.04);
       shoe.rotation.set(0, this.yaw, 0);
     });
 
@@ -368,7 +390,7 @@ export class Figure {
       const toC = cue.pos.clone().sub(shR);
       const contact: Key = {
         hand: shR.clone().addScaledVector(toC.clone().normalize(),
-          clamp(toC.length() - this.racketLen * 0.8, 0.25, UPPER + FORE - 0.01)),
+          clamp(toC.length() - this.racketLen * 0.8, 0.25, this.UPPER + this.FORE - 0.01)),
         dir: toC.clone().normalize(),
       };
       const kf = keyframes(swing, chest, pelvis, shR, fwd, right);
@@ -396,13 +418,14 @@ export class Figure {
         .addScaledVector(right, -0.05);
     }
 
-    ik(shR, cur.hand, UPPER, FORE, elbowPole, joint, end);
+    ik(shR, cur.hand, this.UPPER, this.FORE, elbowPole, joint, end);
     this.bones.upperR.place(shR, joint);
     this.bones.foreR.place(joint, end);
     this.hands[1].position.copy(end);
 
     const offPole = rTw.clone().multiplyScalar(-0.6).addScaledVector(UP, -0.6).addScaledVector(fTw, -0.2);
-    ik(shL, offHand, UPPER, FORE, offPole, joint, end);
+    if (hold) offHand = hold.clone().addScaledVector(UP, -0.07);     // the serve: the ball sits in the free hand
+    ik(shL, offHand, this.UPPER, this.FORE, offPole, joint, end);
     this.bones.upperL.place(shL, joint);
     this.bones.foreL.place(joint, end);
     this.hands[0].position.copy(end);
@@ -440,7 +463,7 @@ export class Figure {
     this.yaw += d * Math.min(1, dt * 7);
     const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     this.facing.copy(fwd);
-    const right = new THREE.Vector3().crossVectors(fwd, UP);
+    const right = new THREE.Vector3().crossVectors(fwd, UP).multiplyScalar(this.hand);
 
     const s = cue ? -cue.dt : 99;          // seconds since contact (negative before it)
     const kind = cue?.kind ?? '';
@@ -458,21 +481,21 @@ export class Figure {
       + (o.keeper && !cue ? 0.08 : 0);
     this.phase += dt * (4 + speed * 2.2);
     const bob = air ? 0 : Math.abs(Math.sin(this.phase)) * 0.03 * k;
-    const pelvis = ground.clone().setY(pos.y + STAND - crouch + bob);
+    const pelvis = ground.clone().setY(pos.y + this.STAND - crouch + bob);
     const lean = new THREE.Vector3().addScaledVector(fwd, 0.12 + 0.12 * k).addScaledVector(vel, 0.02);
     if (kind === 'header') lean.addScaledVector(dirB, 0.45 * w).addScaledVector(UP, -0.1 * w);
     lean.addScaledVector(fwd, -0.35 * slide + 0.15 * bump);
     const spine = UP.clone().add(lean).normalize();
-    const chest = pelvis.clone().addScaledVector(spine, TORSO);
+    const chest = pelvis.clone().addScaledVector(spine, this.TORSO);
     const swing = o.volley && SWINGS.has(kind);
     const twist = swing ? track(s, 0, -0.6, 0.1, 0.4) : kick ? 0.25 * w : 0;
     const tq = new THREE.Quaternion().setFromAxisAngle(UP, twist);
     const rTw = right.clone().applyQuaternion(tq);
     const fTw = fwd.clone().applyQuaternion(tq);
-    const shL = chest.clone().addScaledVector(rTw, -SHOULDER).addScaledVector(spine, -0.04);
-    const shR = chest.clone().addScaledVector(rTw, SHOULDER).addScaledVector(spine, -0.04);
-    const hipL = pelvis.clone().addScaledVector(right, -HIP);
-    const hipR = pelvis.clone().addScaledVector(right, HIP);
+    const shL = chest.clone().addScaledVector(rTw, -this.SHOULDER).addScaledVector(spine, -0.04);
+    const shR = chest.clone().addScaledVector(rTw, this.SHOULDER).addScaledVector(spine, -0.04);
+    const hipL = pelvis.clone().addScaledVector(right, -this.HIP);
+    const hipR = pelvis.clone().addScaledVector(right, this.HIP);
 
     // ---- feet: step toward homes under the hips; a kick or slide takes over a foot
     const homes = [-1, 1].map((sd, i) => ground.clone().addScaledVector(right, sd * 0.17)
@@ -537,20 +560,20 @@ export class Figure {
     const end = new THREE.Vector3();
     [hipL, hipR].forEach((hip, i) => {
       const side = i ? 'R' : 'L';
-      const ankle = this.feet[i].pos.clone().setY(this.feet[i].pos.y + ANKLE);
+      const ankle = this.feet[i].pos.clone().setY(this.feet[i].pos.y + this.ANKLE);
       const pole = fwd.clone().addScaledVector(right, (i ? 1 : -1) * 0.15);
-      ik(hip, ankle, THIGH, SHIN, pole, joint, end);
+      ik(hip, ankle, this.THIGH, this.SHIN, pole, joint, end);
       this.bones[`thigh${side}`].place(hip, joint);
       this.bones[`shin${side}`].place(joint, end);
       const shoe = this.shoes[i];
-      shoe.position.copy(end).setY(end.y - ANKLE + 0.045).addScaledVector(fwd, 0.04);
+      shoe.position.copy(end).setY(end.y - this.ANKLE + 0.045).addScaledVector(fwd, 0.04);
       shoe.rotation.set(0, this.yaw, 0);
     });
 
     // ---- arms
     const reachTo = (sh: THREE.Vector3, p: THREE.Vector3) => {
       const dd = p.clone().sub(sh);
-      return sh.clone().addScaledVector(dd.normalize(), Math.min(dd.length() || 0, UPPER + FORE - 0.01));
+      return sh.clone().addScaledVector(dd.normalize(), Math.min(dd.length() || 0, this.UPPER + this.FORE - 0.01));
     };
     const at = (o_: THREE.Vector3, a: number, b: number, c: number) =>
       o_.clone().addScaledVector(fTw, a).addScaledVector(rTw, b).addScaledVector(UP, c);
@@ -676,11 +699,11 @@ export class Figure {
         hr.lerp(s < 0 ? back : out, t);
       }
     }
-    ik(shR, hr, UPPER, FORE, poleR, joint, end);
+    ik(shR, hr, this.UPPER, this.FORE, poleR, joint, end);
     this.bones.upperR.place(shR, joint);
     this.bones.foreR.place(joint, end);
     this.hands[1].position.copy(end);
-    ik(shL, hl, UPPER, FORE, poleL, joint, end);
+    ik(shL, hl, this.UPPER, this.FORE, poleL, joint, end);
     this.bones.upperL.place(shL, joint);
     this.bones.foreL.place(joint, end);
     this.hands[0].position.copy(end);

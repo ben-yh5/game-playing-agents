@@ -53,6 +53,15 @@ let figures: Figure[] = [];
 let builtSport = '';
 let perTeam = 1;          // players per team (1 for the racket sports)
 
+let matchBodies: number[][] | null = null;    // [height, span, hand] per player, from the server
+const bodyOf = (i: number) => {
+  const b = matchBodies?.[i];
+  return b ? { height: b[0], span: b[1], hand: b[2] } : undefined;
+};
+const bodyText = (i: number) => {
+  const b = matchBodies?.[i];
+  return b && b[2] !== 0 ? ` · ${Math.round(b[0] * 100)} cm${b[2] < 0 ? ' · lefty' : ''}` : '';
+};
 function build(s: SportConsts) {
   if (hall) scene.remove(hall);
   for (const f of figures) scene.remove(f.root);
@@ -62,7 +71,7 @@ function build(s: SportConsts) {
   scene.add(hall);
   perTeam = s.n ?? 1;
   figures = [0, 1].flatMap((t) => Array.from({ length: perTeam }, (_, j) =>
-    new Figure(s.keeper && j === 0 ? KEEPER_COLORS[t] : t ? C.p1 : C.p0, s.name)));
+    new Figure(s.keeper && j === 0 ? KEEPER_COLORS[t] : t ? C.p1 : C.p0, s.name, bodyOf(t * perTeam + j))));
   for (const f of figures) scene.add(f.root);
   const sc = sun.shadow.camera;
   sc.left = -dims.hx - 2;
@@ -205,7 +214,8 @@ function onMessage(m: any) {
       break;
     case 'match':
       initScore = m.score;
-      if (builtSport !== m.sport) build(sports[m.sport]);
+      matchBodies = m.bodies ?? null;
+      build(sports[m.sport]);            // figures are sized to this match's players
       matchActive = true;
       break;
     case 'frames':
@@ -414,7 +424,7 @@ const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).
 function renderHoopsScore(sc: Score, clk: number | undefined, shot: number | undefined) {
   const sp = sports[builtSport];
   const rows = [0, 1]
-    .map((i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}</small></td><td class="pts">${sc.points[i]}</td></tr>`)
+    .map((i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}</small></td><td class="pts">${sc.points[i]}</td></tr>`)
     .join('');
   const game = sc.ot ? 'overtime' : clk !== undefined ? mmss(Math.max(0, (sp.game_len ?? 600) - clk)) : '';
   const shotClock = shot !== undefined ? `<span class="shot-clock${shot < 4 ? ' low' : ''}">${Math.ceil(shot)}</span>` : '';
@@ -433,7 +443,7 @@ function renderTeamScore(T: number, sc: Score, clk: number | undefined) {
   const head = soccer ? '<tr><th></th><th>goals</th></tr>' : '<tr><th></th><th>sets</th><th>points</th></tr>';
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}</small>${
         !soccer && server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${soccer ? '' : `<td class="num">${sc.sets?.[i] ?? 0}</td>`}<td class="pts">${sc.points[i]}</td></tr>`,
     )
@@ -453,7 +463,7 @@ function renderScore(T: number, clk?: number, shot?: number) {
   const head = `<tr><th></th>${tennis ? '<th>sets</th>' : ''}<th>games</th><th>${sc.tiebreak ? 'tiebreak' : 'points'}</th></tr>`;
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}</small>${
         server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${tennis ? `<td class="num">${sc.sets?.[i] ?? 0}</td>` : ''}<td class="num">${sc.games[i]}</td><td class="pts">${sc.points[i]}</td></tr>`,
     )
@@ -619,7 +629,10 @@ function frame() {
       for (const i of [0, 1]) {
         const p = s.p[i];
         const vel = v3(p[3], p[4], 0);
-        figures[i].update(dt, playerPos[i], vel, playerPos[1 - i], cueFor(i, T), builtSport);
+        // the server holds the ball in its free hand until the toss is near
+        const srv = pb.lastBefore('serve', T)?.server;
+        const hold = s.ph === 0 && srv === i && tmpBall.distanceTo(playerPos[i]) < 1.6 && tmpVel.length() < 0.5 ? tmpBall : null;
+        figures[i].update(dt, playerPos[i], vel, playerPos[1 - i], cueFor(i, T), builtSport, hold);
       }
     }
 
