@@ -109,6 +109,9 @@ let sport = 'badminton';
 let matchSport = '';                 // sport of the match currently loaded in the viewer
 let matchAgents = ['scripted', 'scripted'];
 let matchNames = ['Baseline bot', 'Baseline bot'];
+let matchRosters: (string[] | null)[] = [null, null];     // team sports: each team's players' names
+/** a team-sport player's own name (team t, slot j) */
+const personName = (t: number, j: number) => matchRosters[t]?.[j] ?? null;
 let initScore: Score | null = null;
 let matchActive = false;
 let matchStart = 0;
@@ -273,6 +276,7 @@ function onMessage(m: any) {
     case 'match':
       initScore = m.score;
       matchNames = m.names ?? matchNames;
+      matchRosters = m.rosters ?? [null, null];
       matchBodies = m.bodies ?? null;
       matchStyles = m.styles ?? null;
       build(sports[m.sport]);            // figures are sized to this match's players
@@ -333,8 +337,9 @@ const viewSel = $<HTMLSelectElement>('view');
 function povLabel(t: number, j: number) {
   const who = matchNames[t]?.split(' · ')[0];
   if (perTeam === 1) return `${PLAYER_NAMES[t]}${who ? ` (${who})` : ''}`;
-  const role = sports[sport]?.keeper && j === 0 ? 'keeper' : `player ${j + 1}`;
-  return `${PLAYER_NAMES[t]} ${role}`;
+  const keeper = sports[sport]?.keeper && j === 0;
+  const name = personName(t, j);
+  return `${PLAYER_NAMES[t]} ${name ?? (keeper ? 'keeper' : `player ${j + 1}`)}${name && keeper ? ' (keeper)' : ''}`;
 }
 function fillViews() {
   const cams = MODES.filter((m) => !m.mode.startsWith('pov'))
@@ -538,7 +543,9 @@ function renderLabels(T: number, playerPos: THREE.Vector3[]) {
       el = document.createElement('div');
       el.className = 'label';
       el.style.borderLeftColor = PLAYER_COLORS[e.team ?? e.player];
-      el.innerHTML = `${e.kind}<small>${Math.round(e.speed * 3.6)} km/h</small>`;
+      // team sports: who did it (first name), when the team has named players
+      const who = perTeam > 1 ? personName(Math.floor(e.player / perTeam), e.player % perTeam)?.split(' ')[0] : null;
+      el.innerHTML = `${who ? `<b>${who}</b> ` : ''}${e.kind}<small>${Math.round(e.speed * 3.6)} km/h</small>`;
       $('labels').appendChild(el);
       labelEls.set(id, el);
     }

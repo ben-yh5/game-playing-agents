@@ -40,13 +40,21 @@ export function styleBars(names: string[], style?: number[]) {
     <b><i style="width:${Math.round(style[i] * 100)}%"></i></b></div>`).join('')}</div>`;
 }
 
-export function bodyLine(body?: number[][]) {
-  const b = body?.[0];
-  if (!b) return '';
-  const parts = [`${Math.round(b[0] * 100)} cm`, b[2] < 0 ? 'left-handed' : 'right-handed'];
-  if (b[3]) parts.push(`reacts ${Math.round(b[3] * 1000)} ms`);
+function oneBody(b: number[], short = false) {
+  const parts = [`${Math.round(b[0] * 100)} cm`];
+  if (b[2] < 0) parts.push(short ? 'lefty' : 'left-handed');
+  else if (!short) parts.push('right-handed');
+  if (b[3] && !short) parts.push(`reacts ${Math.round(b[3] * 1000)} ms`);
   if (b[5]) parts.push(`tires ${Math.round(b[5] * 100)}%`);
-  return body!.length > 1 ? `team of ${body!.length} · avg ${Math.round(body!.reduce((s, x) => s + x[0], 0) / body!.length * 100)} cm` : parts.join(' · ');
+  return parts.join(' · ');
+}
+
+/** a player's body in a line; a team's players one per line, by name */
+export function bodyLine(p: { body?: number[][]; roster?: string[] }) {
+  const body = p.body ?? [];
+  if (!body.length) return '';
+  if (body.length === 1) return oneBody(body[0]);
+  return `<div class="roster">${body.map((b, j) => `<div><b>${esc(p.roster?.[j] ?? `player ${j + 1}`)}</b> ${oneBody(b, true)}</div>`).join('')}</div>`;
 }
 
 // ---------------------------------------------------------------------------- the store
@@ -244,7 +252,7 @@ export class PlayersPage extends Page {
     const grid = this.root.querySelector<HTMLElement>('.pl-grid')!;
     const names = d.style_names ?? [];
     const q = this.query.trim().toLowerCase();
-    let ps = d.players.filter((p) => !q || p.name.toLowerCase().includes(q));
+    let ps = d.players.filter((p) => !q || [p.name, ...(p.roster ?? [])].some((x) => x.toLowerCase().includes(q)));
     if (this.sortBy >= 0) ps = [...ps].sort((a, b) => (b.style?.[this.sortBy] ?? 0) - (a.style?.[this.sortBy] ?? 0));
     const rounds = (d.cfg?.rounds as number) ?? 0;
     grid.innerHTML = ps.slice(0, this.limit).map((p) => {
@@ -253,7 +261,7 @@ export class PlayersPage extends Page {
       return `<button class="card${pick >= 0 ? ` pick${pick}` : ''}" data-id="${id}" data-name="${esc(p.name)}">
         <div class="card-top"><span class="rank">#${p.rank}</span><b>${esc(p.name)}</b>${p.born === n - 1 && n > 1 ? '<small class="new">rookie</small>' : ''}</div>
         <div class="muted">${p.score}/${rounds} wins · ${styleWords(names, p.style)}</div>
-        <div class="muted small">${bodyLine(p.body)}</div>
+        <div class="muted small">${bodyLine(p)}</div>
         ${styleBars(names, p.style)}
       </button>`;
     }).join('') + (ps.length > this.limit ? `<button class="more" id="plMore">Show more (${ps.length - this.limit})</button>` : '')
@@ -330,7 +338,7 @@ export class SeasonsPage extends Page {
         <div class="muted small">Season ${n} champion</div>
         <h2>${esc(champ.name)}</h2>
         <div class="muted">${champ.score}/${rounds} wins · age ${n - champ.born} · ${styleWords(names, champ.style)}</div>
-        <div class="muted small">${bodyLine(champ.body)}</div>
+        <div class="muted small">${bodyLine(champ)}</div>
         ${styleBars(names, champ.style)}
         <div class="row"><button class="primary" id="snFinal">Watch vs #2 ${esc(second?.name ?? '')}</button><button id="snBot">vs baseline bot</button></div>
       </div>
@@ -470,7 +478,7 @@ export class LabPage extends Page {
     const last = r.seasons?.[r.seasons.length - 1];
     el.innerHTML = `<div class="lab-top"><i class="dot ${r.status}"></i><b>${r.name}</b>
         <span class="muted">${running ? `playing${eta}` : 'paused'}</span><span class="grow"></span></div>
-      <div class="muted small">season ${p?.done ?? 0} · ${r.meta.pop} players · ${fmtTime(p?.wall ?? 0)} played${last ? ` · champion ${esc(last.champion.name)} · champion vs bot ${pct(last.champ_vs_bot)}` : ''}</div>
+      <div class="muted small">season ${p?.done ?? 0} · ${r.meta.pop} players · ${fmtTime(p?.wall ?? 0)} played${last ? ` · champion ${esc(r.standings?.players[0]?.name ?? last.champion.name)} · champion vs bot ${pct(last.champ_vs_bot)}` : ''}</div>
       ${running && seg && p ? `<div class="bar"><i style="width:${Math.max(0, ((p.done - seg.from + 1) / (seg.to - seg.from + 1)) * 100).toFixed(1)}%"></i></div>` : ''}
       <details><summary class="muted small">Settings history</summary>${this.history(r)}</details>`;
     const actions = el.querySelector('.lab-top')!;

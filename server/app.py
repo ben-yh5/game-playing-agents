@@ -46,6 +46,7 @@ from sim import env, scripted, traits, team_env, team_scripted
 from sim.scoring import make_score
 from sim.sports import SPORTS
 from server import runs as runlib
+from server.names import roster
 from sim.team_sports import TEAM_SPORTS
 from train import evolve
 
@@ -387,6 +388,8 @@ class TeamSession:
         names = team_scripted.STYLES[self.sp.kind] if self.team_style else ()
         self.styles = [style_words(names, self.team_style[t]) if t in self.team_style else None for t in (0, 1)]
         self.names = [player_label(a) for a in agent_ids]
+        # each team's players by name (the baseline bot's are just numbered)
+        self.rosters = [roster(int(a.split("/")[3]), self.sp.n) if a != "scripted" else None for a in agent_ids]
         self.bodies = [_r(b) for b in self.body]
         self.clock = 0.0
         self._new_match()
@@ -527,7 +530,7 @@ async def handle(ws):
                 await ws.send(json.dumps({"type": "match", "sport": msg["sport"], "agents": msg["agents"],
                                           "score": session.score.display(),
                                           "bodies": getattr(session, "bodies", None), "names": session.names,
-                                          "styles": session.styles}))
+                                          "styles": session.styles, "rosters": getattr(session, "rosters", None)}))
             elif kind == "pull" and session is not None:
                 frames, events = session.advance(int(msg.get("n", 60)))
                 await ws.send(json.dumps({"type": "frames", "frames": frames, "events": events}))

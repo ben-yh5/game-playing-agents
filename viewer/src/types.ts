@@ -90,6 +90,7 @@ export interface EvoPlayer {
   lineage?: number;
   style?: number[];
   body?: number[][];
+  roster?: string[];        // team sports: the team's players' names
 }
 
 export interface SeasonRow {

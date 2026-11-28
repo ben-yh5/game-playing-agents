@@ -235,3 +235,5 @@ button.danger { color: #c2410c; border-color: rgba(194, 65, 12, 0.3) !important;
   .sn-top, .charts.two { grid-template-columns: 1fr; }
   .page { padding: 104px 12px 110px; }
 }
+.roster { display: grid; gap: 1px; margin-top: 2px; }
+.roster b { color: var(--ink); font-weight: 500; }

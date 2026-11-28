@@ -9,6 +9,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from server.names import name_teams, team_name
+from sim.team_sports import TEAM_SPORTS
+
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "runs"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
@@ -29,7 +32,14 @@ def _lines(path: Path):
 
 
 def evo_season(d: Path, season: int):
-    return json.loads((d / "seasons" / f"season_{season:04d}.json").read_text())
+    """A season file; in team sports its teams get club names and rosters."""
+    data = json.loads((d / "seasons" / f"season_{season:04d}.json").read_text())
+    sport = data.get("sport") or json.loads((d / "config.json").read_text())["sport"]
+    if sport in TEAM_SPORTS and data.get("players"):
+        data["players"] = name_teams(data["players"], TEAM_SPORTS[sport].n)
+        data["champion"] = {**data["champion"], "name": data["players"][0]["name"]}
+        data["lineage_names"] = {k: team_name(int(k), int(k)) for k in data.get("lineage_names", {})}
+    return data
 
 
 def evo_seasons(d: Path):
@@ -113,7 +123,7 @@ def season_detail(name: str, season: int):
     path = RUNS / name / "seasons" / f"season_{int(season):04d}.json"
     if not path.exists():
         raise ValueError(f"{name} has no season {season}")
-    data = json.loads(path.read_text())
+    data = evo_season(RUNS / name, int(season))
     data.pop("pop_order", None)
     return data
 
