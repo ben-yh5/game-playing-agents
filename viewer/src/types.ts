@@ -9,6 +9,7 @@ export interface SportConsts {
   post_y: number;
   serve_near: number;
   serve_far: number;
+  kitchen: number;     // non-volley zone depth (0 = none)
   ball_r: number;
   reach_z: number;
   reach_r: number;

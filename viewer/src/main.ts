@@ -257,6 +257,7 @@ const REASON_TEXT: Record<string, string> = {
   net: 'Into the net',
   double_fault: 'Double fault',
   timeout: 'Rally timed out',
+  kitchen: 'Volley in the kitchen',
 };
 
 function scoreAt(T: number): Score | null {
@@ -290,7 +291,9 @@ function renderBanner(T: number) {
     html = `<div class="b">${PLAYER_NAMES[over.winner]} wins the match<small>next match starting</small></div>`;
   } else if (pt && pt.type === 'point') {
     const who = pt.winner === 2 ? 'no point' : `point ${PLAYER_NAMES[pt.winner]}`;
-    html = `<div class="b">${REASON_TEXT[pt.reason] ?? pt.reason}<small>${who}</small></div>`;
+    // pickleball has one serve, so its only service fault ends the point
+    const reason = sport === 'pickleball' && pt.reason === 'double_fault' ? 'Fault' : REASON_TEXT[pt.reason] ?? pt.reason;
+    html = `<div class="b">${reason}<small>${who}</small></div>`;
   } else if (fl) {
     html = `<div class="b">${fl.type === 'fault' ? 'Fault' : 'Let'}<small>${fl.type === 'fault' ? 'second serve' : 'replay the serve'}</small></div>`;
   }
