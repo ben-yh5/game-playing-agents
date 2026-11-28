@@ -12,7 +12,11 @@ Protocol (JSON messages):
 
 A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
             p: [[x, y, z, vx, vy, swing], [...]]} in the sim frame (z up, net at x=0).
-Agent ids: "scripted", "random", "idle", or "<run>/<checkpoint>" from runs/.
+  client -> watch_runs {}                             follow runs: runs_delta every 2 s
+  client -> start_run  {spec: {kind, sports, name, ...}} / stop_run {name}
+
+Agent ids: "scripted", "random", "idle", "<run>/<checkpoint>" from runs/, or
+"evo/<run>/<season>/<player id>" for an evolved player.
 """
 import asyncio
 import json
@@ -27,29 +31,13 @@ import websockets
 from sim import env, scripted
 from sim.scoring import make_score
 from sim.sports import SPORTS
+from server import runs as runlib
 from train import evolve, networks
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 POST_POINT = 1.6      # seconds to keep simulating after a point before the next serve
 POST_MATCH = 4.0
 BUILTIN = ["scripted", "random", "idle"]
-
-
-def _evo_runs():
-    for d in sorted(RUNS.glob("*/")):
-        cfg = d / "config.json"
-        if cfg.exists():
-            meta = json.loads(cfg.read_text())
-            if meta.get("kind") == "evolution":
-                yield d, meta
-
-
-def _evo_season(d, season):
-    return json.loads((d / "seasons" / f"season_{season:04d}.json").read_text())
-
-
-def _evo_seasons(d):
-    return sorted(int(p.stem.split("_")[1]) for p in (d / "seasons").glob("season_*.json"))
 
 
 def list_agents():
@@ -62,45 +50,20 @@ def list_agents():
             if sport in out:
                 out[sport].append(f"{ck.parent.name}/{ck.stem}")
     # evolution: the latest season's top 5 and recent champions (id = evo/<run>/<season>/<player id>)
-    for d, meta in _evo_runs():
-        seasons = _evo_seasons(d)
+    for d, meta in runlib.evo_runs():
+        seasons = runlib.evo_seasons(d)
         if not seasons:
             continue
-        latest = _evo_season(d, seasons[-1])
+        latest = runlib.evo_season(d, seasons[-1])
         picks = [(seasons[-1], p) for p in latest["players"][:5]]
         for s in reversed(seasons[-20:-1]):
-            c = _evo_season(d, s)["players"][0]
+            c = runlib.evo_season(d, s)["players"][0]
             picks.append((s, c))
         for s, p in picks:
             aid = f"evo/{d.name}/{s}/{p['id']}"
             out[meta["sport"]].append(aid)
             labels[aid] = f"{d.name} · season {s} #{p['rank']} {p['name']}"
     return out, labels
-
-
-def list_runs():
-    runs = []
-    for d in sorted(RUNS.glob("*/")):
-        cfg = d / "config.json"
-        if not cfg.exists():
-            continue
-        meta = json.loads(cfg.read_text())
-        mpath = d / "metrics.jsonl"
-        metrics = [json.loads(l) for l in mpath.read_text().splitlines()] if mpath.exists() else []
-        run = {"name": d.name, "sport": meta["sport"], "meta": meta, "metrics": metrics}
-        if meta.get("kind") == "evolution":
-            epath = d / "evolution.jsonl"
-            run["kind"] = "evolution"
-            run["seasons"] = [json.loads(l) for l in epath.read_text().splitlines()] if epath.exists() else []
-            if run["seasons"]:
-                last = _evo_season(d, run["seasons"][-1]["season"])
-                run["standings"] = {"season": last["season"], "players": last["players"][:12]}
-        runs.append(run)
-    return runs
-
-
-def list_comparisons():
-    return [json.loads(p.read_text()) for p in sorted(RUNS.glob("compare-*.json"))]
 
 
 class SportSim:
@@ -313,6 +276,7 @@ class Session:
 
 async def handle(ws):
     session = None
+    watcher = None
     agents, labels = list_agents()
     await ws.send(json.dumps({
         "type": "hello",
@@ -336,10 +300,35 @@ async def handle(ws):
                 agents, labels = list_agents()
                 await ws.send(json.dumps({"type": "agents", "agents": agents, "labels": labels}))
             elif kind == "runs":
-                await ws.send(json.dumps({"type": "runs", "runs": list_runs(), "comparisons": list_comparisons()}))
+                await ws.send(json.dumps({"type": "runs", "runs": runlib.list_runs(),
+                                          "comparisons": runlib.list_comparisons()}))
+            elif kind == "watch_runs":
+                # follow runs live: full list once, then new rows and status changes every 2 s
+                if watcher is None:
+                    watcher = asyncio.create_task(follow_runs(ws))
+            elif kind == "start_run":
+                name = runlib.start_run(msg.get("spec", {}))
+                await ws.send(json.dumps({"type": "run_started", "name": name}))
+            elif kind == "stop_run":
+                n = runlib.stop_run(str(msg.get("name", "")))
+                await ws.send(json.dumps({"type": "run_stopped", "name": msg.get("name"), "processes": n}))
+        except ValueError as e:         # bad request from the dashboard: report it, keep the socket
+            await ws.send(json.dumps({"type": "error", "message": str(e)}))
         except Exception as e:          # report to the viewer instead of dropping the socket
             await ws.send(json.dumps({"type": "error", "message": f"{type(e).__name__}: {e}"}))
             raise
+    if watcher is not None:
+        watcher.cancel()
+
+
+async def follow_runs(ws):
+    seen = {}
+    while True:
+        changes = await asyncio.to_thread(runlib.deltas, seen)
+        if changes:
+            await ws.send(json.dumps({"type": "runs_delta", "runs": changes,
+                                      "comparisons": runlib.list_comparisons()}))
+        await asyncio.sleep(2.0)
 
 
 async def main(host="localhost", port=8777):

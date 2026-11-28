@@ -32,7 +32,6 @@
       <label class="toggle"><input type="checkbox" id="bigBall" checked />Big ball</label>
       <label class="toggle"><input type="checkbox" id="trail" checked />Trail</label>
       <button id="sound" title="Sound (M)">Sound on</button>
-      <button id="dashBtn">Training</button>
     </div>
 
     <div class="panel" id="nav">
@@ -67,10 +66,8 @@
       </table>
     </div>
 
-    <aside class="panel" id="dash">
-      <div class="dash-head"><b>Training runs</b><button id="dashRefresh">Refresh</button><button id="dashClose">✕</button></div>
-      <div id="runs"></div>
-    </aside>
+    <nav id="topnav" class="panel"><a href="#watch" id="tabWatch">Watch</a><a href="#train" id="tabTrain">Train</a></nav>
+    <section id="trainPage"></section>
 
     <div id="loading"><div class="panel"><b id="loadingText">Connecting…</b><div class="sub" id="loadingSub"></div></div></div>
     <div id="toast"></div>

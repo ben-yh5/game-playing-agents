@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { BallView } from './ball';
 import { MODES, Rig, type Mode } from './camera';
-import { renderRuns } from './dashboard';
 import { Figure, type HitCue } from './figure';
 import { buildHall, type HallDims } from './hall';
 import { C, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
 import { Sound, soundsFor } from './sound';
+import { TrainPage } from './train';
 import type { Comparison, Ev, Frame, Run, Score, SportConsts } from './types';
 
 const WS_PORT = new URLSearchParams(location.search).get('port') ?? '8777';
@@ -125,6 +125,25 @@ function connect() {
   };
 }
 
+// ---------------------------------------------------------------- pages: #watch (3D) and #train
+const trainMode = () => location.hash === '#train';
+const trainPage = new TrainPage($('trainPage'), (o) => send(o), (s, ids, l) => {
+  labels = { ...labels, ...l };
+  sport = s;
+  matchAgents = [...ids];
+  fillSelects();
+  startMatch();
+  location.hash = '#watch';
+});
+function route() {
+  const train = trainMode();
+  document.body.classList.toggle('train-mode', train);
+  $('tabWatch').classList.toggle('on', !train);
+  $('tabTrain').classList.toggle('on', train);
+  if (train) send({ type: 'watch_runs' });     // the server ignores repeats
+}
+window.addEventListener('hashchange', route);
+
 function startMatch() {
   pb.reset();
   matchActive = false;
@@ -140,6 +159,7 @@ function onMessage(m: any) {
       labels = m.labels ?? {};
       fillSelects();
       startMatch();
+      if (trainMode()) send({ type: 'watch_runs' });
       break;
     case 'agents':
       agents = m.agents;
@@ -158,14 +178,17 @@ function onMessage(m: any) {
       setLoading(null);
       break;
     case 'runs':
-      renderRuns($('runs'), m.runs as Run[], (m.comparisons ?? []) as Comparison[], (s, ids, l) => {
-        labels = { ...labels, ...l };
-        sport = s;
-        matchAgents = [...ids];
-        fillSelects();
-        startMatch();
-        $('dash').classList.remove('open');
-      });
+      trainPage.setAll(m.runs as Run[], (m.comparisons ?? []) as Comparison[]);
+      break;
+    case 'runs_delta':
+      trainPage.applyDelta(m.runs, (m.comparisons ?? []) as Comparison[]);
+      break;
+    case 'run_started':
+      toast(`Started ${m.name}`);
+      trainPage.select(m.name);
+      break;
+    case 'run_stopped':
+      toast(`Stopped ${m.name}`);
       break;
     case 'error':
       pb.pending = false;
@@ -275,13 +298,7 @@ let bigBall = true;
 $<HTMLInputElement>('bigBall').onchange = (e) => (bigBall = (e.target as HTMLInputElement).checked);
 $<HTMLInputElement>('trail').onchange = (e) => (ball.showTrail = (e.target as HTMLInputElement).checked);
 
-const dash = $('dash');
-$('dashBtn').onclick = () => {
-  dash.classList.toggle('open');
-  if (dash.classList.contains('open')) send({ type: 'runs' });
-};
-$('dashClose').onclick = () => dash.classList.remove('open');
-$('dashRefresh').onclick = () => send({ type: 'runs' });
+
 
 window.addEventListener('keydown', (e) => {
   if (document.activeElement instanceof HTMLSelectElement) return;
@@ -499,9 +516,10 @@ function frame() {
     $('clock').textContent = `${Math.floor(secs / 60)}:${(secs % 60).toFixed(1).padStart(4, '0')}`;
   }
 
-  renderer.render(scene, camera);
+  if (!trainMode()) renderer.render(scene, camera);     // nothing to draw behind the Train page
   requestAnimationFrame(frame);
 }
 
 connect();
+route();
 requestAnimationFrame(frame);

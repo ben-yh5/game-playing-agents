@@ -1,4 +1,4 @@
-// Training dashboard: small line charts from runs/<name>/metrics.jsonl.
+// Charts and cards for training runs (used by the Train page).
 import { C } from './look';
 import type { Comparison, Metric, Run, SeasonRow, SportMetric } from './types';
 
@@ -86,7 +86,7 @@ function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: nu
     g.fillStyle = C.ink;
     g.font = FONT;
     const fmt = (v: number) =>
-      Math.abs(v) >= 1e6 ? `${(v / 1e6).toFixed(0)}M` : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2);
+      Math.abs(v) >= 1e6 ? `${(v / 1e6).toFixed(0)}M` : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : Math.abs(v) >= 10 || Number.isInteger(v) ? v.toFixed(0) : v.toFixed(2);
     g.fillText(fmt(y1), 2, T + 8);
     g.fillText(fmt(y0), 2, H - B);
     g.fillText(fmt(x0), L, H - 3);
@@ -123,7 +123,7 @@ function pts(ms: Metric[], f: (m: Metric) => number | null | undefined): [number
   return out;
 }
 
-function fmtTime(s: number) {
+export function fmtTime(s: number) {
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
   return h ? `${h}h ${m}m` : `${m}m ${Math.floor(s % 60)}s`;
@@ -132,7 +132,7 @@ function fmtTime(s: number) {
 const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
 const msteps = (x: number | null) => (x === null ? 'not reached' : `${(x / 1e6).toFixed(0)}M steps`);
 
-function renderComparison(c: Comparison) {
+export function renderComparison(c: Comparison) {
   const card = document.createElement('div');
   card.className = 'run';
   card.innerHTML = `<div class="run-head"><b>Specialist vs multi-sport</b><span class="tag">${c.multi}</span></div>
@@ -189,7 +189,7 @@ function sportCharts(sport: string, ms: Metric[], get: (m: Metric) => SportMetri
 
 export type Watch = (sport: string, ids: [string, string], labels: Record<string, string>) => void;
 
-function renderEvolution(run: Run, onWatch: Watch) {
+export function renderEvolution(run: Run, onWatch: Watch) {
   const rows = run.seasons ?? [];
   const last = rows[rows.length - 1];
   const card = document.createElement('div');
@@ -243,46 +243,33 @@ function renderEvolution(run: Run, onWatch: Watch) {
   return card;
 }
 
-export function renderRuns(el: HTMLElement, runs: Run[], comparisons: Comparison[] = [], onWatch: Watch = () => {}) {
-  el.innerHTML = '';
-  for (const c of comparisons) el.appendChild(renderComparison(c));
-  if (!runs.length) {
-    el.innerHTML += `<div class="empty"><b>No training runs yet.</b><br>Training hasn't been started.
-      Runs show up here once one writes <code>runs/&lt;name&gt;/metrics.jsonl</code>.</div>`;
-    return;
-  }
-  for (const run of runs) {
-    if (run.kind === 'evolution') {
-      el.appendChild(renderEvolution(run, onWatch));
-      continue;
-    }
-    const ms = run.metrics;
-    const last = ms[ms.length - 1];
-    const sports = last?.per_sport ? Object.keys(last.per_sport) : [run.sport];
-    const multi = sports.length > 1;
-    const card = document.createElement('div');
-    card.className = 'run';
-    card.innerHTML = `<div class="run-head"><b>${run.name}</b><span class="tag">${sports.join(' + ')}</span></div>
-      <div class="run-sub">${last ? `${(last.steps / 1e6).toFixed(1)}M steps${multi ? ' per sport' : ''} · update ${last.update} · ${fmtTime(last.wall)} · pool ${last.pool_size}` : 'no updates logged yet'}</div>`;
-    const grid = document.createElement('div');
-    grid.className = 'charts';
-    for (const sport of sports)
-      grid.append(...sportCharts(multi ? sport : '', ms, (m) => (m.per_sport?.[sport] ?? (m as unknown as SportMetric))));
-    grid.append(
-      chart('Point length (s)', sports.map((sport, i) => ({
-        name: sport, color: [C.ink, '#e4572e', '#2a7fb8'][i % 3],
-        pts: pts(ms, (m) => (m.per_sport?.[sport] ?? (m as unknown as SportMetric)).point_len),
-      })), { yMin: 0 }),
-      chart('Policy entropy', [{ name: 'entropy', color: C.ink, pts: pts(ms, (m) => m.entropy) }]),
-      chart(
-        'Losses',
-        [
-          { name: 'policy', color: '#e4572e', pts: pts(ms, (m) => m.pi_loss) },
-          { name: 'value', color: '#2a7fb8', pts: pts(ms, (m) => m.vf_loss) },
-        ],
-      ),
-    );
-    card.appendChild(grid);
-    el.appendChild(card);
-  }
+export function renderPpo(run: Run) {
+  const ms = run.metrics;
+  const last = ms[ms.length - 1];
+  const sports = last?.per_sport ? Object.keys(last.per_sport) : run.sport.split(',');
+  const multi = sports.length > 1;
+  const card = document.createElement('div');
+  card.className = 'run';
+  card.innerHTML = `<div class="run-head"><b>${run.name}</b><span class="tag">${sports.join(' + ')}</span></div>
+    <div class="run-sub">${last ? `${(last.steps / 1e6).toFixed(1)}M steps${multi ? ' per sport' : ''} · update ${last.update} · ${fmtTime(last.wall)} · pool ${last.pool_size}` : 'no updates logged yet'}</div>`;
+  const grid = document.createElement('div');
+  grid.className = 'charts';
+  for (const sport of sports)
+    grid.append(...sportCharts(multi ? sport : '', ms, (m) => (m.per_sport?.[sport] ?? (m as unknown as SportMetric))));
+  grid.append(
+    chart('Point length (s)', sports.map((sport, i) => ({
+      name: sport, color: [C.ink, '#e4572e', '#2a7fb8'][i % 3],
+      pts: pts(ms, (m) => (m.per_sport?.[sport] ?? (m as unknown as SportMetric)).point_len),
+    })), { yMin: 0 }),
+    chart('Policy entropy', [{ name: 'entropy', color: C.ink, pts: pts(ms, (m) => m.entropy) }]),
+    chart(
+      'Losses',
+      [
+        { name: 'policy', color: '#e4572e', pts: pts(ms, (m) => m.pi_loss) },
+        { name: 'value', color: '#2a7fb8', pts: pts(ms, (m) => m.vf_loss) },
+      ],
+    ),
+  );
+  card.appendChild(grid);
+  return card;
 }

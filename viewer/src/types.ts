@@ -100,9 +100,12 @@ export interface Run {
   sport: string;
   meta: Record<string, unknown>;
   metrics: Metric[];
-  kind?: 'evolution';
+  kind?: 'evolution' | 'ppo';
   seasons?: SeasonRow[];
   standings?: { season: number; players: EvoPlayer[] };
+  status?: 'running' | 'finished' | 'stopped';
+  progress?: { done: number; total: number; wall: number; eta: number | null };
+  latest_ckpt?: string | null;
 }
 
 export interface Rate {
