@@ -5,3 +5,4 @@ runs/
 node_modules/
 viewer/dist/
 .DS_Store
+.claude/worktrees/
