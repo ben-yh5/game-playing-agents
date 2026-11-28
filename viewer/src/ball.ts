@@ -31,11 +31,66 @@ function holeTexture() {
   return t;
 }
 
+/** soccer ball: dark patches on white (12 pentagon centres of an icosahedron) */
+function soccerTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = C.soccer;
+  g.fillRect(0, 0, 256, 128);
+  g.fillStyle = C.soccerPatch;
+  const lat = (Math.atan(0.5) * 180) / Math.PI;     // 26.57 degrees
+  const centres: [number, number][] = [[90, 0], [-90, 0]];
+  for (let k = 0; k < 5; k++) centres.push([lat, k * 72], [-lat, k * 72 + 36]);
+  for (const [la, lo] of centres) {
+    const y = 64 - (la / 90) * 64;
+    const rx = 13 / Math.max(Math.cos((la * Math.PI) / 180), 0.2);
+    for (const off of [-256, 0, 256]) {
+      g.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const a = (i / 5) * Math.PI * 2;
+        const px = (lo / 360) * 256 + off + Math.cos(a) * Math.min(rx, 128);
+        const py = y + Math.sin(a) * 13;
+        i ? g.lineTo(px, py) : g.moveTo(px, py);
+      }
+      g.fill();
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** beach volleyball: yellow and blue curved panels */
+function volleyTexture() {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext('2d')!;
+  g.fillStyle = C.volley;
+  g.fillRect(0, 0, 256, 128);
+  g.fillStyle = C.volleyPanel;
+  for (let k = 0; k < 3; k++) {
+    g.beginPath();
+    for (let x = 0; x <= 256; x += 4) g.lineTo(x, 20 + k * 40 + 10 * Math.sin((x / 256) * Math.PI * 4 + k));
+    for (let x = 256; x >= 0; x -= 4) g.lineTo(x, 34 + k * 40 + 10 * Math.sin((x / 256) * Math.PI * 4 + k));
+    g.fill();
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
 export class BallView {
   group = new THREE.Group();
   private tennis: THREE.Mesh;
   private pickle: THREE.Mesh;
   private tt: THREE.Mesh;
+  private soccer: THREE.Mesh;
+  private volley: THREE.Mesh;
+  private spin = new THREE.Quaternion();
+  private lastPos = new THREE.Vector3();
   private shuttle = new THREE.Group();
   private trail: Line2;
   private trailGeo = new LineGeometry();
@@ -55,6 +110,10 @@ export class BallView {
     shadows(this.pickle, true, false);
     this.tt = new THREE.Mesh(new THREE.SphereGeometry(0.02, 16, 12), new THREE.MeshStandardMaterial({ color: C.ttBall, roughness: 0.7 }));
     shadows(this.tt, true, false);
+    this.soccer = new THREE.Mesh(new THREE.SphereGeometry(0.11, 28, 18), new THREE.MeshStandardMaterial({ map: soccerTexture(), roughness: 0.55 }));
+    shadows(this.soccer, true, false);
+    this.volley = new THREE.Mesh(new THREE.SphereGeometry(0.1066, 28, 18), new THREE.MeshStandardMaterial({ map: volleyTexture(), roughness: 0.6 }));
+    shadows(this.volley, true, false);
 
     const cork = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), matte(C.cork));
     const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.013, 0.07, 14, 1, true), matte(C.shuttle));
@@ -91,7 +150,7 @@ export class BallView {
       this.marks.push(m);
       this.group.add(m);
     }
-    this.group.add(this.tennis, this.pickle, this.tt, this.shuttle, this.trail, this.marker);
+    this.group.add(this.tennis, this.pickle, this.tt, this.soccer, this.volley, this.shuttle, this.trail, this.marker);
   }
 
   setSport(name: string) {
@@ -99,6 +158,8 @@ export class BallView {
     this.tennis.visible = name === 'tennis';
     this.pickle.visible = name === 'pickleball';
     this.tt.visible = name === 'table_tennis';
+    this.soccer.visible = name.startsWith('soccer');
+    this.volley.visible = name === 'volleyball';
     // markers sized for a 2.7 m table instead of a court
     this.markScale = name === 'table_tennis' ? 0.3 : 1;
     this.shuttle.visible = name === 'badminton';
@@ -110,9 +171,22 @@ export class BallView {
 
   /** pos/vel in three coords; trail newest-first; pred = landing (three) or null. */
   update(pos: THREE.Vector3, vel: THREE.Vector3, trail: THREE.Vector3[], pred: THREE.Vector3 | null, time: number) {
-    const s = this.big ? 2 : 1;
+    const team = this.sport.startsWith('soccer') || this.sport === 'volleyball';
+    const s = this.big ? (team ? 1.4 : 2) : 1;        // team balls are big enough already
     const obj = this.sport === 'tennis' ? this.tennis : this.sport === 'pickleball' ? this.pickle
-      : this.sport === 'table_tennis' ? this.tt : this.shuttle;
+      : this.sport === 'table_tennis' ? this.tt : this.sport === 'volleyball' ? this.volley
+      : this.sport.startsWith('soccer') ? this.soccer : this.shuttle;
+    if (team) {
+      // roll the ball with its motion so the panels turn
+      const d = pos.clone().sub(this.lastPos);
+      const r = 0.11;
+      if (d.lengthSq() > 1e-8 && d.length() < 2) {
+        const axis = new THREE.Vector3(d.z, 0, -d.x);
+        if (axis.lengthSq() > 1e-10) this.spin.premultiply(new THREE.Quaternion().setFromAxisAngle(axis.normalize(), Math.hypot(d.x, d.z) / r));
+      }
+      this.lastPos.copy(pos);
+      obj.quaternion.copy(this.spin);
+    }
     obj.position.copy(pos);
     obj.scale.setScalar(s);
     if (this.sport === 'badminton') {

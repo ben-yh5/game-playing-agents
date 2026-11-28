@@ -16,6 +16,17 @@ export interface SportConsts {
   reach_r: number;
   x_back: number;
   y_side: number;
+  // team sports (soccer_2v2, soccer_3v3, volleyball) only
+  kind?: 'soccer' | 'volleyball';
+  n?: number;            // players per team
+  keeper?: boolean;      // player 0 of each team keeps goal
+  goal_w?: number;
+  goal_h?: number;
+  goal_d?: number;
+  post_r?: number;
+  box_x?: number;
+  box_y?: number;
+  net_h?: number;
 }
 
 export interface Frame {
@@ -26,6 +37,8 @@ export interface Frame {
   ph: number;         // 0 serve, 1 rally, 2 point over, 3 fault pause
   p: number[][];      // per player [x, y, z, vx, vy, swing]
   pred: number[];     // predicted landing x, y, seconds
+  hold?: number;      // team sports: keeper holding the ball (-1 none)
+  clk?: number;       // soccer: match clock (s)
 }
 
 export interface Score {
@@ -35,15 +48,17 @@ export interface Score {
   server: number;
   winner: number | null;
   tiebreak?: boolean;
+  half?: number;      // soccer
 }
 
 export type Ev =
-  | { type: 'hit'; t: number; player: number; serve: boolean; speed: number; pos: number[]; landing: number[]; kind: string }
+  | { type: 'hit'; t: number; player: number; team?: number; serve: boolean; speed: number; pos: number[]; landing?: number[]; kind: string }
   | { type: 'bounce'; t: number; pos: number[]; in: boolean }
-  | { type: 'net' | 'cord' | 'fault' | 'let'; t: number; pos: number[] }
+  | { type: 'net' | 'cord' | 'fault' | 'let' | 'post' | 'wall'; t: number; pos: number[] }
+  | { type: 'tackle'; t: number; player: number; pos: number[] }
   | { type: 'point'; t: number; winner: number; reason: string; score: Score }
   | { type: 'match_over'; t: number; winner: number }
-  | { type: 'serve'; t: number; server: number; side: number; attempt: number };
+  | { type: 'serve'; t: number; server: number; side: number; attempt: number; player?: number };
 
 export interface SportMetric {
   points: number;

@@ -169,16 +169,148 @@ function net(g: THREE.Group, s: SportConsts) {
   }
 }
 
+/** soccer: pitch, lines, boards round the edge and the two goals with nets */
+function soccerPitch(g: THREE.Group, s: SportConsts) {
+  const H = s.half;
+  const W = s.hw;
+  const gw = s.goal_w!;
+  const gh = s.goal_h!;
+  const gd = s.goal_d!;
+  const pr = s.post_r!;
+  rect(g, -(H + 2.5), H + 2.5, -(W + 2.5), W + 2.5, 0.001, flat(C.pitchOut, 1));
+  rect(g, -H, H, -W, W, 0.002, flat(C.pitch, 1.5));
+  const mat = flat(C.line, 2);
+  const w = 0.08;
+  const z = 0.004;
+  rect(g, -w / 2, w / 2, -W, W, z, mat);                                   // halfway line
+  for (const sg of [-1, 1]) {
+    rect(g, sg * H - w / 2 - (sg * w) / 2, sg * H + w / 2 - (sg * w) / 2, -W, W, z, mat);   // goal lines
+    rect(g, -H, H, sg * W - w / 2 - (sg * w) / 2, sg * W + w / 2 - (sg * w) / 2, z, mat);   // touchlines
+    if (s.keeper) {
+      // keeper area (a rectangle here, not futsal's quarter circles)
+      const bx = sg * (H - s.box_x!);
+      rect(g, bx - w / 2, bx + w / 2, -s.box_y!, s.box_y!, z, mat);
+      for (const sy of [-1, 1]) rect(g, Math.min(bx, sg * H), Math.max(bx, sg * H), sy * s.box_y! - w / 2, sy * s.box_y! + w / 2, z, mat);
+    }
+  }
+  const r = Math.min(3, W * 0.35);                                         // centre circle
+  const ring = new THREE.Mesh(new THREE.RingGeometry(r - w / 2, r + w / 2, 64), mat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = z;
+  g.add(ring);
+  const spot = new THREE.Mesh(new THREE.CircleGeometry(0.12, 20), mat);
+  spot.rotation.x = -Math.PI / 2;
+  spot.position.y = z;
+  g.add(spot);
+
+  // boards (1 m, with a rail), leaving the goal mouths open
+  const bh = 1.0;
+  const t = 0.08;
+  const board = (x0: number, x1: number, y0: number, y1: number) => {
+    g.add(box(x1 - x0, bh, y1 - y0, C.board, v3((x0 + x1) / 2, (y0 + y1) / 2, bh / 2)));
+    g.add(box(x1 - x0 + 0.01, 0.04, y1 - y0 + 0.01, C.boardRail, v3((x0 + x1) / 2, (y0 + y1) / 2, bh)));
+  };
+  for (const sg of [-1, 1]) {
+    board(-H - t, H + t, sg * W + (sg > 0 ? 0 : -t), sg * W + (sg > 0 ? t : 0));
+    const x0 = sg > 0 ? H : -H - t;
+    board(x0, x0 + t, -W, -gw / 2 - 2 * pr);
+    board(x0, x0 + t, gw / 2 + 2 * pr, W);
+    if (gh < bh) board(x0, x0 + t, -gw / 2 - 2 * pr, gw / 2 + 2 * pr);     // above a low goal
+  }
+
+  // goals: posts and crossbar on the line, a frame and a net behind
+  const post = matte(C.tape);
+  const netMat = new THREE.MeshBasicMaterial({ map: netTexture(), transparent: true, side: THREE.DoubleSide, depthWrite: false });
+  const panel = (wd: number, ht: number, at: THREE.Vector3, rotY: number, rotX = 0) => {
+    const geo = new THREE.PlaneGeometry(wd, ht);
+    const uv = geo.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * wd) / 0.1, (uv.getY(i) * ht) / 0.1);
+    const m = new THREE.Mesh(geo, netMat);
+    m.position.copy(at);
+    m.rotation.set(rotX, rotY, 0, 'YXZ');
+    g.add(m);
+  };
+  for (const sg of [-1, 1]) {
+    const x = sg * H;
+    for (const sy of [-1, 1]) {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(pr, pr, gh, 12), post);
+      v3(x, sy * (gw / 2 + pr), gh / 2, p.position);
+      shadows(p);
+      g.add(p);
+      const back = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, gh, 6), matte(C.post));
+      v3(x + sg * gd, sy * (gw / 2 + pr), gh / 2, back.position);
+      g.add(back);
+      panel(gd, gh, v3(x + (sg * gd) / 2, sy * (gw / 2 + pr), gh / 2), 0);         // side nets
+    }
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(pr, pr, gw + 4 * pr, 12), post);
+    bar.rotation.x = Math.PI / 2;
+    v3(x, 0, gh + pr, bar.position);
+    shadows(bar);
+    g.add(bar);
+    panel(gw + 2 * pr, gh, v3(x + sg * gd, 0, gh / 2), Math.PI / 2);                 // back net
+    panel(gw + 2 * pr, gd, v3(x + (sg * gd) / 2, 0, gh), Math.PI / 2, -Math.PI / 2);  // roof
+  }
+}
+
+/** beach volleyball: sand, 5 cm court lines, net with its top band, antennae and posts */
+function beachCourt(g: THREE.Group, s: SportConsts) {
+  const H = s.half;
+  const W = s.hw;
+  const nh = s.net_h!;
+  rect(g, -(H + s.x_back + 2), H + s.x_back + 2, -(W + s.y_side + 2), W + s.y_side + 2, 0.001, flat(C.sandOut, 1));
+  rect(g, -(H + s.x_back), H + s.x_back, -(W + s.y_side), W + s.y_side, 0.002, flat(C.sand, 1.5));
+  const mat = flat(C.vbLine, 2);
+  const w = 0.05;
+  for (const sg of [-1, 1]) {
+    rect(g, sg * H - w / 2 - (sg * w) / 2, sg * H + w / 2 - (sg * w) / 2, -W, W, 0.004, mat);   // end lines
+    rect(g, -H, H, sg * W - w / 2 - (sg * w) / 2, sg * W + w / 2 - (sg * w) / 2, 0.004, mat);   // sidelines
+  }
+  // net: 1 m deep mesh under a 7 cm band, 8.5 m long; posts ~0.8 m outside the sidelines
+  const span = W + 0.25;
+  const geo = new THREE.PlaneGeometry(2 * span, 1.0);
+  const uv = geo.attributes.uv;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, (uv.getX(i) * 2 * span) / 0.1, uv.getY(i) / 0.1);
+  const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ map: netTexture(), transparent: true, side: THREE.DoubleSide, depthWrite: false }));
+  mesh.rotation.y = Math.PI / 2;
+  v3(0, 0, nh - 0.5, mesh.position);
+  g.add(mesh);
+  g.add(box(0.02, 0.07, 2 * span, C.tape, v3(0, 0, nh - 0.035)));
+  g.add(box(0.02, 0.05, 2 * span, C.tape, v3(0, 0, nh - 1.0)));
+  for (const sg of [-1, 1]) {
+    // antenna: 1.8 m rod, 0.8 m of it above the net, in red and white bands
+    for (let k = 0; k < 9; k++) {
+      const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.005, 0.005, 0.2, 6), matte(k % 2 ? C.tape : C.antenna));
+      v3(0, sg * W, nh - 1.0 + 0.1 + k * 0.2, seg.position);
+      g.add(seg);
+    }
+    const p = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, nh + 0.1, 12), matte(C.post));
+    v3(0, sg * (W + 0.8), (nh + 0.1) / 2, p.position);
+    shadows(p);
+    g.add(p);
+    g.add(box(0.02, 0.02, 0.55, C.post, v3(0, sg * (span + 0.27), nh - 0.035)));           // cable to the post
+  }
+}
+
 export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims } {
   const tennis = s.name === 'tennis';
   const pickle = s.name === 'pickleball';
   const tt = s.table_z > 0;
   const g = new THREE.Group();
-  const hx = tennis ? 19 : tt ? 7.5 : 10;     // area the shadow camera covers
-  const hy = tennis ? 13.5 : tt ? 4.5 : 8;
 
   // a wide plain floor that fades into the fog
   rect(g, -150, 150, -150, 150, 0, flat(C.floor, 0));
+  if (s.kind === 'soccer') {
+    soccerPitch(g, s);
+    // camera position of a fourth official at the halfway line, a few rows up
+    return { group: g, dims: { hx: s.half + 3, hy: s.hw + 3, umpire: v3(0, -(s.hw + 3.5), 3.2) } };
+  }
+  if (s.kind === 'volleyball') {
+    beachCourt(g, s);
+    // the first referee stands on a platform at the net post (a step back, so the antenna isn't in the way)
+    return { group: g, dims: { hx: s.half + 4, hy: s.hw + 4, umpire: v3(-0.6, -(s.hw + 2.2), s.net_h! + 1.2) } };
+  }
+  const hx = tennis ? 19 : tt ? 7.5 : 10;     // area the shadow camera covers
+  const hy = tennis ? 13.5 : tt ? 4.5 : 8;
 
   // court surface
   if (tennis) {

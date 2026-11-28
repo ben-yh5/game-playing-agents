@@ -32,10 +32,25 @@ export const C = {
   blade: '#c9a37a',
   shuttle: '#fafaf8',
   cork: '#d9b98c',
+  pitch: '#4a8a5c',
+  pitchOut: '#3f7350',
+  board: '#f2f3f4',
+  boardRail: '#2b2f33',
+  sand: '#e6d3a6',
+  sandOut: '#dcc797',
+  vbLine: '#2f5f9e',
+  antenna: '#d8403a',
+  k0: '#9c2f14',
+  k1: '#164e75',
+  soccer: '#f7f7f5',
+  soccerPatch: '#1f2328',
+  volley: '#f2d24a',
+  volleyPanel: '#2f6fb0',
 };
 
 export const PLAYER_COLORS = [C.p0, C.p1];
 export const PLAYER_NAMES = ['Red', 'Blue'];
+export const KEEPER_COLORS = [C.k0, C.k1];
 
 const cache = new Map<string, THREE.MeshStandardMaterial>();
 export function matte(color: string): THREE.MeshStandardMaterial {
