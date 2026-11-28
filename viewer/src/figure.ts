@@ -3,7 +3,8 @@
 // with two-bone IK, the torso turns into the shot, and the racket meets the ball
 // at the real contact point (known ahead of time from the buffered hit events).
 // Team sports have no racket: the kicking foot, the forearms (bump), the hands (set,
-// catch) or the hitting hand (spike, serve) go to the contact point instead.
+// catch) or the hitting hand (spike, serve) go to the contact point instead; a basketball
+// handler dribbles with one hand on top of the ball, or holds it in both.
 import * as THREE from 'three';
 import { C, matte, shadows } from './look';
 
@@ -29,10 +30,15 @@ const KICKS = new Set(['pass', 'shot', 'touch', 'chip', 'clearance']);
 const BUMPS = new Set(['pass', 'dig', 'bump set', 'free ball']);
 const SWINGS = new Set(['spike', 'shot', 'jump serve', 'float serve']);
 
+const SHOTS = new Set(['jump shot', 'set shot']);
+const PASSES = new Set(['pass', 'bounce pass', 'lob pass']);
+
 export interface TeamOpts {
-  hold: THREE.Vector3 | null;   // the ball, when this keeper holds it
+  hold: THREE.Vector3 | null;   // the ball, when this keeper (or basketball handler) holds it
   keeper: boolean;
   volley: boolean;
+  hoops?: boolean;              // basketball
+  dribble?: THREE.Vector3 | null; // the ball, when this handler dribbles it
 }
 
 /** smooth 0 -> 1 -> 0 window: rises over [a, b], holds to c, falls by d */
@@ -138,7 +144,7 @@ export class Figure {
     this.racket = pickle ? this.buildPaddle() : tt ? this.buildBat() : this.buildRacket(tennis);
     this.root.add(this.head, ...this.hands, ...this.shoes, this.racket);
     shadows(this.root);
-    this.team = sport.startsWith('soccer') || sport === 'volleyball';
+    this.team = sport.startsWith('soccer') || sport === 'volleyball' || sport === 'basketball';
     this.racket.visible = !this.team;
   }
 
@@ -441,10 +447,10 @@ export class Figure {
     const w = cue ? Math.exp(-((s / 0.22) ** 2)) : 0;
     const toBall = cue ? cue.pos.clone().sub(ground).setY(0) : fwd.clone();
     const dirB = toBall.lengthSq() > 1e-6 ? toBall.clone().normalize() : fwd.clone();
-    const kick = !o.volley && KICKS.has(kind) && s > -0.35 && s < 0.32;
+    const kick = !o.volley && !o.hoops && KICKS.has(kind) && s > -0.35 && s < 0.32;
     const slide = kind === 'tackle' || kind === 'lunge' ? win(s, -0.08, 0.05, 0.35, 0.7) : 0;
     const bump = o.volley && BUMPS.has(kind) ? win(s, -0.5, -0.2, 0.08, 0.3) : 0;
-    const catching = (kind === 'catch' || kind === 'save') ? win(s, -0.4, -0.1, 0.05, 0.2) : 0;
+    const catching = (kind === 'catch' || kind === 'save' || kind === 'rebound') ? win(s, -0.4, -0.1, 0.05, 0.2) : 0;
 
     // ---- pelvis and torso
     const low = cue ? clamp(1.0 - cue.pos.y, 0, 0.6) : 0;
@@ -553,7 +559,59 @@ export class Figure {
     let poleL = rTw.clone().multiplyScalar(-0.6).addScaledVector(UP, -0.6).addScaledVector(fTw, -0.2);
     let poleR = rTw.clone().multiplyScalar(0.6).addScaledVector(UP, -0.6).addScaledVector(fTw, -0.2);
     const pump = 0.22 * Math.sin(this.phase) * k;
-    if (o.volley) {
+    if (o.hoops) {
+      // running arms pump; a dribbling hand rides on top of the ball; both hands on a held ball
+      hl = shL.clone().addScaledVector(UP, -0.42).addScaledVector(fwd, -pump).addScaledVector(right, -0.06);
+      hr = shR.clone().addScaledVector(UP, -0.42).addScaledVector(fwd, pump).addScaledVector(right, 0.06);
+      if (!o.hold && !o.dribble && !cue) {
+        // defensive stance: hands out and up a little
+        hl = at(chest, 0.25, -0.35, -0.15);
+        hr = at(chest, 0.25, 0.35, -0.15);
+      }
+      if (air && !o.hold && !o.dribble) {
+        // contesting or going up for a rebound: both arms up
+        hl = at(shL, 0.12, 0.02, 0.56);
+        hr = at(shR, 0.12, -0.02, 0.56);
+      }
+      if (o.dribble) {
+        const top = o.dribble.clone().setY(Math.max(o.dribble.y + 0.11, 0.72));
+        hr = reachTo(shR, top);
+        poleR = rTw.clone().multiplyScalar(0.8).addScaledVector(UP, -0.4);
+        hl = at(chest, 0.2, -0.32, -0.2);                 // off arm guards the ball
+      }
+      if (o.hold) {
+        hl = reachTo(shL, o.hold.clone().addScaledVector(rTw, -0.12));
+        hr = reachTo(shR, o.hold.clone().addScaledVector(rTw, 0.12));
+      }
+      if (cue && SHOTS.has(kind) && s > -0.05 && s < 0.45) {
+        // release: shooting arm straight up and out toward the rim, wrist snapped; guide hand off
+        const t = ease(clamp(s / 0.12, 0, 1)) * (1 - ease(clamp((s - 0.3) / 0.15, 0, 1)));
+        hr.lerp(at(shR, 0.3, -0.05, 0.5), t);
+        hl.lerp(at(shL, 0.15, 0.1, 0.45), t);
+        poleR = rTw.clone().addScaledVector(UP, -0.3);
+      } else if (cue && kind === 'layup' && s > -0.05 && s < 0.4) {
+        const t = ease(clamp(s / 0.1, 0, 1)) * (1 - ease(clamp((s - 0.25) / 0.15, 0, 1)));
+        hr.lerp(reachTo(shR, cue.pos.clone().addScaledVector(fTw, 0.35).addScaledVector(UP, 0.3)), t);
+      } else if (cue && PASSES.has(kind) && s > -0.12 && s < 0.35) {
+        // chest pass: both hands punch out from the chest and turn over
+        const t = win(s, -0.12, 0.02, 0.1, 0.35);
+        const out = kind === 'bounce pass' ? -0.25 : kind === 'lob pass' ? 0.25 : 0;
+        hl.lerp(at(shL, 0.52, 0.08, out), t);
+        hr.lerp(at(shR, 0.52, -0.08, out), t);
+      } else if (cue && kind === 'block' && s > -0.35 && s < 0.4) {
+        const t = win(s, -0.35, -0.1, 0.15, 0.4);
+        hl.lerp(at(shL, 0.12, 0.05, 0.56), t);
+        hr.lerp(reachTo(shR, cue.pos), t);
+        poleL = rTw.clone().multiplyScalar(-1).addScaledVector(fTw, -0.3);
+        poleR = rTw.clone().addScaledVector(fTw, -0.3);
+      } else if (cue && kind === 'steal' && s > -0.3 && s < 0.3) {
+        hr.lerp(reachTo(shR, cue.pos), win(s, -0.3, -0.05, 0.05, 0.3));
+      }
+      if (cue && catching > 0 && !o.hold) {
+        hl.lerp(reachTo(shL, cue.pos.clone().addScaledVector(rTw, -0.1)), catching);
+        hr.lerp(reachTo(shR, cue.pos.clone().addScaledVector(rTw, 0.1)), catching);
+      }
+    } else if (o.volley) {
       hl = at(chest, 0.32, -0.16, -0.38);
       hr = at(chest, 0.32, 0.16, -0.38);
       if (air && !swing) {
