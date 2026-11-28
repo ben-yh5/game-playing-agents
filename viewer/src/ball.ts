@@ -35,6 +35,7 @@ export class BallView {
   group = new THREE.Group();
   private tennis: THREE.Mesh;
   private pickle: THREE.Mesh;
+  private tt: THREE.Mesh;
   private shuttle = new THREE.Group();
   private trail: Line2;
   private trailGeo = new LineGeometry();
@@ -42,6 +43,7 @@ export class BallView {
   private marker = new THREE.Group();
   private marks: THREE.Mesh[] = [];
   private sport = 'badminton';
+  private markScale = 1;
   big = true;
   showTrail = true;
 
@@ -51,6 +53,8 @@ export class BallView {
     this.pickle = new THREE.Mesh(new THREE.SphereGeometry(0.037, 20, 14),
       new THREE.MeshStandardMaterial({ color: C.pickleball, map: holeTexture(), roughness: 0.6 }));
     shadows(this.pickle, true, false);
+    this.tt = new THREE.Mesh(new THREE.SphereGeometry(0.02, 16, 12), new THREE.MeshStandardMaterial({ color: C.ttBall, roughness: 0.7 }));
+    shadows(this.tt, true, false);
 
     const cork = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), matte(C.cork));
     const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.013, 0.07, 14, 1, true), matte(C.shuttle));
@@ -87,13 +91,16 @@ export class BallView {
       this.marks.push(m);
       this.group.add(m);
     }
-    this.group.add(this.tennis, this.pickle, this.shuttle, this.trail, this.marker);
+    this.group.add(this.tennis, this.pickle, this.tt, this.shuttle, this.trail, this.marker);
   }
 
   setSport(name: string) {
     this.sport = name;
     this.tennis.visible = name === 'tennis';
     this.pickle.visible = name === 'pickleball';
+    this.tt.visible = name === 'table_tennis';
+    // markers sized for a 2.7 m table instead of a court
+    this.markScale = name === 'table_tennis' ? 0.3 : 1;
     this.shuttle.visible = name === 'badminton';
   }
 
@@ -104,7 +111,8 @@ export class BallView {
   /** pos/vel in three coords; trail newest-first; pred = landing (three) or null. */
   update(pos: THREE.Vector3, vel: THREE.Vector3, trail: THREE.Vector3[], pred: THREE.Vector3 | null, time: number) {
     const s = this.big ? 2 : 1;
-    const obj = this.sport === 'tennis' ? this.tennis : this.sport === 'pickleball' ? this.pickle : this.shuttle;
+    const obj = this.sport === 'tennis' ? this.tennis : this.sport === 'pickleball' ? this.pickle
+      : this.sport === 'table_tennis' ? this.tt : this.shuttle;
     obj.position.copy(pos);
     obj.scale.setScalar(s);
     if (this.sport === 'badminton') {
@@ -125,8 +133,8 @@ export class BallView {
 
     this.marker.visible = !!pred;
     if (pred) {
-      this.marker.position.set(pred.x, 0.012, pred.z);
-      this.marker.scale.setScalar(1 + 0.12 * Math.sin(time * 8));
+      this.marker.position.set(pred.x, pred.y + 0.012, pred.z);
+      this.marker.scale.setScalar(this.markScale * (1 + 0.12 * Math.sin(time * 8)));
     }
   }
 
@@ -136,7 +144,8 @@ export class BallView {
       const k = marks[i];
       m.visible = !!k;
       if (!k) return;
-      m.position.set(k.pos.x, 0.008 + i * 0.0004, k.pos.z);
+      m.position.set(k.pos.x, k.pos.y + 0.008 + i * 0.0004, k.pos.z);
+      m.scale.set(1.6 * this.markScale, this.markScale, 1);
       const mat = m.material as THREE.MeshBasicMaterial;
       mat.color.set(k.inside ? '#ffffff' : '#e4572e');
       mat.opacity = 0.85 * Math.max(0, 1 - k.age / 3);

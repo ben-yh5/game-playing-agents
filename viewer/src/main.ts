@@ -258,6 +258,7 @@ const REASON_TEXT: Record<string, string> = {
   double_fault: 'Double fault',
   timeout: 'Rally timed out',
   kitchen: 'Volley in the kitchen',
+  volley: 'Hit before the bounce',
 };
 
 function scoreAt(T: number): Score | null {
@@ -291,8 +292,9 @@ function renderBanner(T: number) {
     html = `<div class="b">${PLAYER_NAMES[over.winner]} wins the match<small>next match starting</small></div>`;
   } else if (pt && pt.type === 'point') {
     const who = pt.winner === 2 ? 'no point' : `point ${PLAYER_NAMES[pt.winner]}`;
-    // pickleball has one serve, so its only service fault ends the point
-    const reason = sport === 'pickleball' && pt.reason === 'double_fault' ? 'Fault' : REASON_TEXT[pt.reason] ?? pt.reason;
+    // pickleball and table tennis have one serve, so its only service fault ends the point
+    const oneServe = sport === 'pickleball' || sport === 'table_tennis';
+    const reason = oneServe && pt.reason === 'double_fault' ? 'Fault' : REASON_TEXT[pt.reason] ?? pt.reason;
     html = `<div class="b">${reason}<small>${who}</small></div>`;
   } else if (fl) {
     html = `<div class="b">${fl.type === 'fault' ? 'Fault' : 'Let'}<small>${fl.type === 'fault' ? 'second serve' : 'replay the serve'}</small></div>`;
@@ -397,13 +399,19 @@ function frame() {
       }
     }
     const flying = s.ph === 1 && tmpVel.length() > 2;
-    const pred = flying ? v3(s.pred[0], s.pred[1], 0) : null;
+    // height of the surface under (x, y): the table top, or the floor
+    const surf = (x: number, y: number) => (Math.abs(x) <= sp.half && Math.abs(y) <= sp.hw ? sp.table_z : 0);
+    const pred = flying ? v3(s.pred[0], s.pred[1], surf(s.pred[0], s.pred[1])) : null;
     ball.update(tmpBall, tmpVel, trail, pred, elapsed);
     const marks = pb
       .between(T - 3, T)
       .filter((e) => e.type === 'bounce')
       .slice(-14)
-      .map((e) => ({ pos: v3(e.pos[0], e.pos[1], 0), age: T - e.t, inside: (e as { in: boolean }).in }));
+      .map((e) => ({
+        pos: v3(e.pos[0], e.pos[1], e.pos[2] > sp.table_z ? sp.table_z : 0),
+        age: T - e.t,
+        inside: (e as { in: boolean }).in,
+      }));
     ball.setMarks(marks);
 
     renderScore(T);

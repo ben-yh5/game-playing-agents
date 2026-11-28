@@ -109,8 +109,9 @@ export class Figure {
     });
     const tennis = sport === 'tennis';
     const pickle = sport === 'pickleball';
-    this.racketLen = tennis ? 0.66 : pickle ? 0.42 : 0.64;
-    this.racket = pickle ? this.buildPaddle() : this.buildRacket(tennis);
+    const tt = sport === 'table_tennis';
+    this.racketLen = tennis ? 0.66 : pickle ? 0.42 : tt ? 0.26 : 0.64;
+    this.racket = pickle ? this.buildPaddle() : tt ? this.buildBat() : this.buildRacket(tennis);
     this.root.add(this.head, ...this.hands, ...this.shoes, this.racket);
     shadows(this.root);
   }
@@ -155,6 +156,29 @@ export class Figure {
     const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false, curveSegments: 6 });
     geo.translate(0, handle, -0.007);
     g.add(grip, new THREE.Mesh(geo, matte(C.paddle)));
+    return g;
+  }
+
+  private buildBat() {
+    // table tennis bat: ~10 cm handle, 15.8 x 15 cm wooden blade, red rubber on one side and
+    // black on the other (ITTF Law 2.4.6)
+    const g = new THREE.Group();
+    const handle = 0.1;
+    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.012, handle, 10), matte(C.blade));
+    grip.scale.set(1, 1, 0.75);
+    grip.position.y = handle / 2;
+    const shape = new THREE.Shape();
+    shape.absellipse(0, 0, 0.075, 0.079, 0, Math.PI * 2, false, 0);
+    const blade = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: 0.006, bevelEnabled: false, curveSegments: 24 }),
+      matte(C.blade));
+    blade.position.set(0, handle + 0.072, -0.003);
+    const face = new THREE.ShapeGeometry(shape, 24);
+    const red = new THREE.Mesh(face, matte(C.rubberRed));
+    red.position.set(0, handle + 0.072, 0.0035);
+    const black = new THREE.Mesh(face, matte(C.rubberBlack));
+    black.position.set(0, handle + 0.072, -0.0035);
+    black.rotation.y = Math.PI;
+    g.add(grip, blade, red, black);
     return g;
   }
 

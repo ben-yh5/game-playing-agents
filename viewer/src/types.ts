@@ -10,6 +10,7 @@ export interface SportConsts {
   serve_near: number;
   serve_far: number;
   kitchen: number;     // non-volley zone depth (0 = none)
+  table_z: number;     // height of a raised playing surface (0 = the floor is the court)
   ball_r: number;
   reach_z: number;
   reach_r: number;

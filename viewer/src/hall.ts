@@ -48,6 +48,25 @@ function box(w: number, h: number, d: number, color: string, at: THREE.Vector3) 
   return m;
 }
 
+/** table tennis: table top, legs, 2 cm edge lines and the 3 mm centre line (ITTF Law 2.1) */
+function table(g: THREE.Group, s: SportConsts) {
+  const z = s.table_z;
+  g.add(box(2 * s.half, 0.025, 2 * s.hw, C.ttTable, v3(0, 0, z - 0.0125)));
+  for (const sx of [-1, 1]) {
+    for (const sy of [-1, 1]) g.add(box(0.05, z - 0.025, 0.05, C.post, v3(sx * (s.half - 0.3), sy * (s.hw - 0.15), (z - 0.025) / 2)));
+    g.add(box(0.05, 0.05, 2 * s.hw - 0.3, C.post, v3(sx * (s.half - 0.3), 0, 0.12)));     // foot bar
+  }
+  g.add(box(2 * s.half - 0.6, 0.05, 0.05, C.post, v3(0, 0, z - 0.06)));                    // frame under the top
+  const mat = flat(C.line, 2);
+  const w = 0.02;
+  const zl = z + 0.001;
+  for (const sg of [-1, 1]) {
+    rect(g, sg * s.half - w / 2 - sg * w / 2, sg * s.half + w / 2 - sg * w / 2, -s.hw, s.hw, zl, mat);   // end line
+    rect(g, -s.half, s.half, sg * s.hw - w / 2 - sg * w / 2, sg * s.hw + w / 2 - sg * w / 2, zl, mat);   // side line
+  }
+  rect(g, -s.half, s.half, -0.0015, 0.0015, zl, mat);                                     // centre line
+}
+
 function courtLines(g: THREE.Group, s: SportConsts) {
   const tennis = s.name === 'tennis';
   const pickle = s.name === 'pickleball';
@@ -81,12 +100,13 @@ function courtLines(g: THREE.Group, s: SportConsts) {
 
 function net(g: THREE.Group, s: SportConsts) {
   const tennis = s.name === 'tennis';
-  const full = tennis || s.name === 'pickleball';   // the net hangs down to the court
+  const tt = s.table_z > 0;
+  const full = tennis || s.name === 'pickleball' || tt;   // the net hangs down to the court (or table)
   const span = tennis ? 6.4 : s.post_y;
   const postH = tennis ? 1.07 : s.net_post;
   const top = (y: number) => Math.min(s.net_center + (s.net_post - s.net_center) * (y / s.post_y) ** 2, postH);
-  const bottom = (y: number) => (full ? 0.02 : top(y) - 0.76);
-  const cell = full ? 0.05 : 0.025;
+  const bottom = (y: number) => (tt ? s.table_z + 0.004 : full ? 0.02 : top(y) - 0.76);
+  const cell = tt ? 0.012 : full ? 0.05 : 0.025;
   const N = 48;
   const pos: number[] = [];
   const uv: number[] = [];
@@ -114,14 +134,27 @@ function net(g: THREE.Group, s: SportConsts) {
 
   const curve = (f: (y: number) => number) =>
     new THREE.CatmullRomCurve3(Array.from({ length: 25 }, (_, i) => v3(0, -span + (2 * span * i) / 24, f(-span + (2 * span * i) / 24))));
-  const tape = new THREE.Mesh(new THREE.TubeGeometry(curve((y) => top(y) - 0.02), 64, tennis ? 0.03 : 0.022, 6), matte(C.tape));
+  const tapeR = tennis ? 0.03 : tt ? 0.006 : 0.022;
+  const tape = new THREE.Mesh(new THREE.TubeGeometry(curve((y) => top(y) - tapeR), 64, tapeR, 6), matte(C.tape));
   shadows(tape);
   g.add(tape);
   if (!full) {
     const cord = new THREE.Mesh(new THREE.TubeGeometry(curve(bottom), 64, 0.008, 4), matte(C.ink));
     g.add(cord);
-  } else {
+  } else if (!tt) {
     g.add(box(0.05, s.net_center, 0.02, C.tape, v3(0, 0, s.net_center / 2)));   // centre strap
+  }
+  if (tt) {
+    // posts 15.25 cm outside the side lines, clamped to the table edge
+    const h = s.net_post - s.table_z;
+    for (const sgn of [-1, 1]) {
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, h, 10), matte(C.post));
+      v3(0, sgn * span, s.table_z + h / 2, post.position);
+      g.add(post);
+      g.add(box(0.03, 0.012, span - s.hw + 0.02, C.post, v3(0, sgn * (s.hw + span) / 2, s.table_z + 0.006)));
+      g.add(box(0.03, 0.06, 0.012, C.post, v3(0, sgn * (s.hw + 0.006), s.table_z - 0.025)));
+    }
+    return;
   }
   for (const sgn of [-1, 1]) {
     const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, postH + 0.03, 10), matte(C.post));
@@ -139,9 +172,10 @@ function net(g: THREE.Group, s: SportConsts) {
 export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims } {
   const tennis = s.name === 'tennis';
   const pickle = s.name === 'pickleball';
+  const tt = s.table_z > 0;
   const g = new THREE.Group();
-  const hx = tennis ? 19 : 10;     // area the shadow camera covers
-  const hy = tennis ? 13.5 : 8;
+  const hx = tennis ? 19 : tt ? 7.5 : 10;     // area the shadow camera covers
+  const hy = tennis ? 13.5 : tt ? 4.5 : 8;
 
   // a wide plain floor that fades into the fog
   rect(g, -150, 150, -150, 150, 0, flat(C.floor, 0));
@@ -154,15 +188,18 @@ export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims 
     rect(g, -(s.half + s.x_back), s.half + s.x_back, -(s.hw + s.y_side), s.hw + s.y_side, 0.001, flat(C.pickleOut, 1));
     rect(g, -s.half, s.half, -s.hw, s.hw, 0.002, flat(C.pickleIn, 1.5));
     rect(g, -s.kitchen, s.kitchen, -s.hw, s.hw, 0.003, flat(C.kitchen, 1.75));
+  } else if (tt) {
+    rect(g, -(s.half + s.x_back), s.half + s.x_back, -(s.hw + s.y_side), s.hw + s.y_side, 0.001, flat(C.ttFloor, 1));
   } else {
     rect(g, -(s.half + 0.7), s.half + 0.7, -3.6, 3.6, 0.002, flat(C.badminton, 1));
   }
-  courtLines(g, s);
+  if (tt) table(g, s);
+  else courtLines(g, s);
   net(g, s);
 
-  // umpire camera position (no chair drawn)
-  const umpY = -((tennis ? 5.485 : pickle ? s.hw : 3.05) + 1.1);
-  const seatH = tennis ? 2.0 : 1.5;
+  // umpire camera position (no chair drawn); the table tennis umpire sits level with the net
+  const umpY = -((tennis ? 5.485 : pickle ? s.hw : tt ? s.hw : 3.05) + (tt ? 2.2 : 1.1));
+  const seatH = tennis ? 2.0 : tt ? 0.4 : 1.5;
 
   return { group: g, dims: { hx, hy, umpire: v3(0, umpY, seatH + 0.95) } };
 }
