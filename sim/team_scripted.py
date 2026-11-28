@@ -298,7 +298,6 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     has_r, t_r, p_r = _descent(traj, ts, 1.1, -0.3)          # pass at waist height
     p_r = jnp.where(has_r, p_r, land)
     has_s, t_s, p_s = _descent(traj, ts, 2.4, -0.3)          # set at the forehead
-    has_a, t_a, p_a = _descent(traj, ts, ATTACK_Z, 0.1)      # attack at the top of the jump
     set_spot = jnp.array([-1.6, jnp.clip(p_r[1] * 0.3, -1.5, 1.5)])
     att_y = jnp.clip(set_spot[1] + jnp.where(set_spot[1] >= 0, -1.2, 1.2), -2.8, 2.8)
 
@@ -314,6 +313,10 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
                         jnp.where(after_block, jnp.argmin(jnp.linalg.norm(me - p_s, axis=1)), other(last_local)))
     toucher = jnp.clip(toucher, 0, N - 1)
     tm = mine[toucher]
+    # the attacker (the passer, who attacks the 3rd touch) at the top of its own reach in the jump
+    attacker = mine[jnp.where(touches == 1, other(toucher), toucher)]
+    attack_z = ATTACK_Z + sp.reach_z * (hs[attacker] - 1.0) + ar[attacker]
+    has_a, t_a, p_a = _descent(traj, ts, attack_z, 0.1)
     # the clearly taller player blocks, else the one nearer the net
     h_mine = st.body[mine, 0]
     blocker = jnp.where(h_mine.max() - h_mine.min() > 0.03, jnp.argmax(h_mine), jnp.argmax(me[:, 0]))
@@ -327,7 +330,7 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     tgt = jnp.where(touches == 0, set_spot, att_spot)
     d12 = tgt - ball[:2]
     dir12 = _unit(d12)
-    sp12, el12, ok12 = _plan(sp, ball, dir12, jnp.linalg.norm(d12), jnp.where(touches == 0, 2.4, ATTACK_Z),
+    sp12, el12, ok12 = _plan(sp, ball, dir12, jnp.linalg.norm(d12), jnp.where(touches == 0, 2.4, attack_z),
                              jnp.linspace(vmin, jnp.minimum(vmax, 15.0), 14), jnp.linspace(50.0, 86.0, 10), False,
                              apex=jnp.where(touches == 0, 4.5, 4.8))
     cands = jnp.array([[2.5, -2.8], [2.5, 2.8], [5.0, -3.0], [5.0, 3.0], [7.0, -2.5], [7.0, 2.5], [6.0, 0.0]])
@@ -360,7 +363,7 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     in_reach = (dist < 0.8 * sp.reach_r + 0.8 * ar[tm]) | ((dist < sp.reach_r + ar[tm]) & leaving)
     # attack at full stretch near the top of the jump
     in_reach = in_reach | ((touches == 2) & airborne & (dist < 0.97 * sp.reach_r + 0.97 * ar[tm])
-                           & (ball[2] > ATTACK_Z - 0.3))
+                           & (ball[2] > attack_z - 0.3))
     # pass below the chest; set with the hands; attack from the jump unless the ball is dropping low
     height_ok = jnp.where(touches == 0, (ball[2] < 1.7) | (bvel[0] < -12.0),
                           jnp.where(touches == 1, ball[2] < 2.7, airborne | (ball[2] < 2.2)))
@@ -369,8 +372,7 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
 
     # movement targets
     approach = jnp.array([-3.2, att_y])
-    # the attacker (the 3rd toucher, or the setter's partner) meets it on its hitting arm (right: -y)
-    attacker = mine[jnp.where(touches == 2, toucher, other(toucher))]
+    # the attacker meets it on its hitting arm (right: -y)
     att_contact = jnp.where(has_a, p_a, att_spot) - jnp.array([0.2, 0.0]) + jnp.array([0.0, 0.25]) * hand[attacker]
     att_contact = att_contact.at[0].set(jnp.minimum(att_contact[0], -0.6))
     # attacker: wait at the approach spot while the ball is passed and set, then run in and jump
