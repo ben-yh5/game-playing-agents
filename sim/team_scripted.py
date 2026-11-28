@@ -574,7 +574,8 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key):
     out = _SPOTS[jnp.argmin(jnp.linalg.norm(_SPOTS - me, axis=1) - jnp.linalg.norm(_SPOTS - near, axis=1))]
     # layups from in front of the rim: under it, the ball can't drop through the ring
     front = me[0] < sp.basket_x - 0.3
-    lay = jnp.where(front, basket + _unit(me - basket) * 1.2, jnp.array([sp.basket_x - 1.2, jnp.sign(me[1] + 1e-3) * 0.8]))
+    lay = jnp.where(front, basket + _unit(me - basket) * 1.2,
+                    jnp.array([sp.basket_x - 1.2, jnp.sign(me[1] + 1e-3) * 0.8]))
     goal = jnp.where(clearing, out, lay)
     d_dir = _unit(_unit(goal - me) + 0.9 * away)
     stay = clearing & ~te.inside_arc(sp, me)       # cleared on the next substep
