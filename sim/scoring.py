@@ -1,0 +1,105 @@
+"""Real match scoring, used by the viewer server (training just counts points)."""
+
+
+class BadmintonScore:
+    """Rally scoring to 21 (win by 2, capped at 30), best of 3 games; rally winner serves."""
+
+    def __init__(self):
+        self.points = [0, 0]
+        self.games = [0, 0]
+        self.server = 0
+        self.winner = None
+
+    @property
+    def side(self):
+        # serve from the right court on an even score
+        return 1 if self.points[self.server] % 2 == 0 else -1
+
+    def point(self, w):
+        if self.winner is not None or w not in (0, 1):
+            return
+        self.points[w] += 1
+        self.server = w
+        a, b = self.points[w], self.points[1 - w]
+        if (a >= 21 and a - b >= 2) or a == 30:
+            self.games[w] += 1
+            self.points = [0, 0]
+            if self.games[w] == 2:
+                self.winner = w
+
+    def display(self):
+        return {"points": [str(p) for p in self.points], "games": list(self.games), "sets": None,
+                "server": self.server, "winner": self.winner}
+
+
+class TennisScore:
+    """Games and sets with a 7-point tiebreak at 6-6, best of 3 sets."""
+
+    NAMES = ["0", "15", "30", "40"]
+
+    def __init__(self):
+        self.points = [0, 0]
+        self.games = [0, 0]
+        self.sets = [0, 0]
+        self.game_server = 0
+        self.tiebreak = False
+        self.tb_first = 0
+        self.winner = None
+
+    @property
+    def server(self):
+        if not self.tiebreak:
+            return self.game_server
+        n = sum(self.points)          # first point by tb_first, then two each
+        return self.tb_first if ((n + 1) // 2) % 2 == 0 else 1 - self.tb_first
+
+    @property
+    def side(self):
+        return 1 if sum(self.points) % 2 == 0 else -1
+
+    def point(self, w):
+        if self.winner is not None or w not in (0, 1):
+            return
+        self.points[w] += 1
+        a, b = self.points[w], self.points[1 - w]
+        need = 7 if self.tiebreak else 4
+        if a >= need and a - b >= 2:
+            self._game(w)
+
+    def _game(self, w):
+        tb = self.tiebreak
+        self.points = [0, 0]
+        self.games[w] += 1
+        a, b = self.games[w], self.games[1 - w]
+        if tb or (a >= 6 and a - b >= 2):
+            self.sets[w] += 1
+            self.games = [0, 0]
+            self.tiebreak = False
+            if self.sets[w] == 2:
+                self.winner = w
+            # after a tiebreak, the player who received first in it serves first
+            self.game_server = 1 - self.tb_first if tb else 1 - self.game_server
+            return
+        self.game_server = 1 - self.game_server
+        if self.games == [6, 6]:
+            self.tiebreak = True
+            self.tb_first = self.game_server
+
+    def display(self):
+        p = self.points
+        if self.tiebreak:
+            pts = [str(x) for x in p]
+        elif p[0] >= 3 and p[1] >= 3:
+            if p[0] == p[1]:
+                pts = ["40", "40"]
+            else:
+                lead = 0 if p[0] > p[1] else 1
+                pts = ["AD", "40"] if lead == 0 else ["40", "AD"]
+        else:
+            pts = [self.NAMES[min(x, 3)] for x in p]
+        return {"points": pts, "games": list(self.games), "sets": list(self.sets),
+                "server": self.server, "winner": self.winner, "tiebreak": self.tiebreak}
+
+
+def make_score(sport_name):
+    return BadmintonScore() if sport_name == "badminton" else TennisScore()
