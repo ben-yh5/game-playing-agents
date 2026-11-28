@@ -91,6 +91,11 @@ def action(sp: Sport, st: env.State, i: int, key):
         # volley when the ball is about to pass at a comfortable height
         target = jnp.where((ball[0] < 0) & (ball[2] > 0.6) & (ball[2] < 2.0) & (st.bounces == 0)
                            & ~st.is_serve, ball[:2] + jnp.array([-0.6, 0.0]), target)
+    # this player's own hitting zone (height, arm span, racket hand), in its own frame
+    centre = env.reach_centre(sp, st.body, st.p_pos, st.p_z)[i] * jnp.array([m, m, 1.0])
+    radius = env.reach_radius(sp, st.body)[i]
+    # stand so the ball arrives on the racket side
+    target = target - (centre[:2] - me)
     target = jnp.where(incoming & (pred[0] < 0.5), target, home)
     des = (target - me) * 3.0 / sp.p_vmax
 
@@ -161,17 +166,17 @@ def action(sp: Sport, st: env.State, i: int, key):
         speed = jnp.where(serving, -0.5 if sp.floor_stops else 0.65 if pickle else -0.3, speed)
 
     # swing only once the ball is already in reach, so the aim uses the true contact point
-    centre = jnp.array([me[0], me[1], sp.reach_z + st.p_z[i]])
     to_ball = ball - centre
     dist = jnp.linalg.norm(to_ball)
-    entry = centre + to_ball / (dist + 1e-6) * jnp.minimum(dist, 0.9 * sp.reach_r)
+    entry = centre + to_ball / (dist + 1e-6) * jnp.minimum(dist, 0.9 * radius)
     leaving = jnp.dot(to_ball, bvel) > 0
-    in_reach = (dist < 0.75 * sp.reach_r) | ((dist < sp.reach_r) & leaving)
+    in_reach = (dist < 0.75 * radius) | ((dist < radius) & leaving)
     if pickle:
         in_reach = in_reach & ~(in_kitchen & (st.bounces == 0))   # never volley from the kitchen
     if tt:
         in_reach = in_reach & ~before                              # never strike before the bounce
-    contact = jnp.where(serving | in_reach, ball, entry)
+    # a serve is struck where the toss comes back down to the contact height
+    contact = jnp.where(serving, ball.at[2].set(env.serve_height(sp, st.body, i)), jnp.where(in_reach, ball, entry))
     az = jnp.arctan2(ty - contact[1], tx - contact[0])
     a6 = jnp.clip(az / jnp.deg2rad(sp.az_max), -1.0, 1.0)
     a = jnp.zeros(env.ACT_DIM).at[4].set(speed).at[6].set(a6).at[7].set(spin_a if tt else 0.3)
@@ -184,7 +189,7 @@ def action(sp: Sport, st: env.State, i: int, key):
         a5 = _solve_elevation(sp, contact * jnp.array([m, m, 1.0]), a, m, tx, serving, clearance,
                               smash & ~serving)
 
-    jump = (ball[2] > sp.reach_z + sp.reach_r - 0.3) & incoming & (jnp.abs(ball[0] - me[0]) < 1.5)
+    jump = (ball[2] > centre[2] + radius - 0.3) & incoming & (jnp.abs(ball[0] - me[0]) < 1.5)
     return a.at[0].set(des[0]).at[1].set(des[1]).at[2].set(jnp.where(jump, 1.0, -1.0)) \
             .at[3].set(jnp.where(in_reach, 1.0, -1.0)).at[5].set(a5)
 

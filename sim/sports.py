@@ -68,6 +68,11 @@ class Sport(NamedTuple):
     # this height, and touching the floor ends the rally. 0 = the floor is the court.
     table_z: float = 0.0
     p_x_min: float = 0.15      # the players' feet stay at least this far from the net
+    # serve toss, relative to the contact height: where the ball leaves the hand and how high
+    # it goes (0 = just dropped); an overhead serve's contact height scales with the server
+    toss_release: float = 0.0
+    toss_apex: float = 0.0
+    serve_overhead: bool = False
 
 
 # Shuttle drag from terminal velocity ~6.7 m/s (Cohen et al. 2015, "The aerodynamic wall"):
@@ -86,6 +91,7 @@ BADMINTON = Sport(
     serve_vmin=4.0, serve_vmax=30.0, serve_elev_min=-10.0, serve_elev_max=60.0,
     serve_spin_min=0.0, serve_spin_max=0.0,
     serve_pos_x=-2.6, serve_pos_y=0.5, serve_contact_dx=0.35, serve_contact_z=1.0,
+    toss_release=0.25,
     recv_pos_x=-3.0, recv_pos_y=0.6,
     max_serves=1, point_time_max=30.0,
 )
@@ -108,6 +114,7 @@ TENNIS = Sport(
     serve_vmin=20.0, serve_vmax=62.0, serve_elev_min=-12.0, serve_elev_max=12.0,
     serve_spin_min=-50.0, serve_spin_max=400.0,
     serve_pos_x=-12.185, serve_pos_y=0.8, serve_contact_dx=0.3, serve_contact_z=2.75,
+    toss_release=-0.85, toss_apex=0.5, serve_overhead=True,
     recv_pos_x=-12.6, recv_pos_y=2.6,
     max_serves=2, point_time_max=40.0,
 )
@@ -144,6 +151,7 @@ PICKLEBALL = Sport(
     serve_vmin=8.0, serve_vmax=20.0, serve_elev_min=0.0, serve_elev_max=35.0,
     serve_spin_min=-30.0, serve_spin_max=100.0,
     serve_pos_x=-(22 * _FT + 0.3), serve_pos_y=1.0, serve_contact_dx=0.3, serve_contact_z=0.7,
+    toss_release=0.35,
     recv_pos_x=-(22 * _FT + 0.4), recv_pos_y=1.5,
     max_serves=1, point_time_max=40.0,
     # no service lets since 2021: a serve that clips the net and lands in is in play
@@ -182,6 +190,7 @@ TABLE_TENNIS = Sport(
     serve_vmin=2.0, serve_vmax=14.0, serve_elev_min=-50.0, serve_elev_max=10.0,
     serve_spin_min=-500.0, serve_spin_max=500.0,
     serve_pos_x=-(1.37 + 0.45), serve_pos_y=0.25, serve_contact_dx=0.3, serve_contact_z=_TZ + 0.25,
+    toss_release=0.0, toss_apex=0.3,
     recv_pos_x=-(1.37 + 0.5), recv_pos_y=0.15,
     max_serves=1, point_time_max=30.0,
     # feet stay behind the end line; the reach covers leaning over the table

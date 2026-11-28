@@ -14,6 +14,9 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 
+import numpy as np
+
+from . import traits as tr
 from .sports import Sport
 
 G = 9.81
@@ -25,6 +28,9 @@ SERVE_DELAY = 0.3
 FAULT_PAUSE = 0.8
 ACT_DIM = 8
 OBS_DIM = 33
+OBS_DIM_TRAITS = OBS_DIM + 5      # + own height, own span, own hand, opponent's height and hand
+HAND_OFFSET = 0.2                 # the reach centre sits this share of the reach toward the racket side
+BACKHAND = 0.3                    # extra shot difficulty on the backhand side
 PRED_DT = 1.0 / 60.0
 PRED_STEPS = 180
 
@@ -63,6 +69,7 @@ class State(NamedTuple):
     point_idx: jax.Array
     pred: jax.Array           # predicted next floor contact (x, y, seconds from now)
     key: jax.Array
+    body: jax.Array           # (2, 3) height, arm span, hand (+1 right, -1 left, 0 none)
 
 
 class Events(NamedTuple):
@@ -159,13 +166,31 @@ def predict_landing(sp: Sport, pos, vel, spin):
 # ---------------------------------------------------------------------------
 # point setup
 
+def reach_centre(sp: Sport, body, p_pos, p_z):
+    """(2, 3) centre of each player's hitting zone: scaled by height, shifted to the racket side."""
+    off = HAND_OFFSET * sp.reach_r * body[:, 2]
+    return jnp.stack([p_pos[:, 0], p_pos[:, 1] - M * off, sp.reach_z * body[:, 0] / tr.H_REF + p_z], axis=1)
+
+
+def reach_radius(sp: Sport, body):
+    return sp.reach_r + tr.ARM_FRAC * (body[:, 1] - tr.H_REF)
+
+
+def serve_height(sp: Sport, body, server):
+    return sp.serve_contact_z * jnp.where(sp.serve_overhead, body[server, 0] / tr.H_REF, 1.0)
+
+
+def with_bodies(st: State, bodies) -> State:
+    return st._replace(body=jnp.asarray(bodies, jnp.float32))
+
+
 def place_for_serve(sp: Sport, st: State, server, side, attempt) -> State:
     ms, mr = M[server], M[1 - server]
     srv = jnp.array([sp.serve_pos_x, -side * sp.serve_pos_y]) * ms
     rcv = jnp.array([sp.recv_pos_x, -side * sp.recv_pos_y]) * mr
     p_pos = jnp.stack([jnp.where(server == 0, srv, rcv), jnp.where(server == 0, rcv, srv)])
     ball = jnp.array([(sp.serve_pos_x + sp.serve_contact_dx) * ms, -side * sp.serve_pos_y * ms,
-                      sp.serve_contact_z])
+                      serve_height(sp, st.body, server) + sp.toss_release])     # in the server's hand
     z2 = jnp.zeros(2)
     return st._replace(
         ball_pos=ball, ball_vel=jnp.zeros(3), ball_spin=jnp.zeros(3),
@@ -193,7 +218,7 @@ def init_state(sp: Sport, key, server=0, side=1) -> State:
         grounded=jnp.array(False), phase=jnp.int32(SERVE), phase_t=jnp.float32(0.0),
         t=jnp.float32(0.0), server=jnp.int32(server), side=jnp.int32(side),
         attempt=jnp.int32(0), winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
-        point_idx=jnp.int32(0), pred=z(3), key=key,
+        point_idx=jnp.int32(0), pred=z(3), key=key, body=jnp.asarray(np.stack([tr.DEFAULT] * 2)),
     )
     return start_point(sp, st, server, side)
 
@@ -201,7 +226,7 @@ def init_state(sp: Sport, key, server=0, side=1) -> State:
 # ---------------------------------------------------------------------------
 # shots
 
-def shot(sp: Sport, a, m, contact_z, reach_frac, move_frac, key, serve, noise=True):
+def shot(sp: Sport, a, m, contact_z, reach_frac, move_frac, key, serve, noise=True, extra=0.0):
     """Launch velocity and spin (world frame) for a player with mirror sign m."""
     f = lambda x: (jnp.clip(x, -1.0, 1.0) + 1.0) * 0.5
     hz = jnp.clip((contact_z - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
@@ -220,7 +245,7 @@ def shot(sp: Sport, a, m, contact_z, reach_frac, move_frac, key, serve, noise=Tr
     spin = smin + (smax - smin) * f(a[7])
 
     if noise:
-        difficulty = reach_frac**2 + 0.5 * move_frac + 0.5 * sf**2
+        difficulty = reach_frac**2 + 0.5 * move_frac + 0.5 * sf**2 + extra
         sig = jnp.deg2rad(sp.sigma0 + sp.sigma1 * difficulty)
         n = jax.random.normal(key, (3,))
         elev = elev + 0.6 * sig * n[0]       # vertical racket-face error is smaller
@@ -270,8 +295,15 @@ def substep(sp: Sport, st: State, act, key):
 
     # --- contacts
     k_hit, k_srv = jax.random.split(key)
-    centre = jnp.concatenate([p_pos, (sp.reach_z + p_z)[:, None]], axis=1)
+    centre = reach_centre(sp, st.body, p_pos, p_z)
+    radius = reach_radius(sp, st.body)
     dist = jnp.linalg.norm(st.ball_pos[None, :] - centre, axis=1)
+    # serve toss: the ball is held, then released (thrown up or dropped) and struck on its way down
+    toss_z = serve_height(sp, st.body, st.server)
+    released = (st.phase == SERVE) & (st.phase_t >= SERVE_DELAY)
+    just = released & (st.phase_t < SERVE_DELAY + DT)
+    v_toss = float(np.sqrt(2 * G * (sp.toss_apex - sp.toss_release))) if sp.toss_apex > sp.toss_release else 0.0
+    ball_vel0 = jnp.where(just, jnp.array([0.0, 0.0, v_toss]), st.ball_vel)
     ball_side = jnp.where(st.ball_pos[0] < 0, 0, 1)
     if sp.floor_stops:
         bounce_ok = jnp.array(True)
@@ -284,20 +316,24 @@ def substep(sp: Sport, st: State, act, key):
         bounce_ok = jnp.where(must_bounce, st.bounces == 1, st.bounces <= 1)
     idx = jnp.arange(2)
     can = (rally & (st.last_hitter != idx) & (ball_side == idx) & ~st.grounded & bounce_ok
-           & (act[:, 3] > 0) & (dist < sp.reach_r))
+           & (act[:, 3] > 0) & (dist < radius))
     any_hit = can.any()
     hitter = jnp.argmax(can)
     move_frac = jnp.linalg.norm(p_vel[hitter]) / sp.p_vmax
+    # a ball on the side away from the racket hand is a backhand: a little less accurate
+    forehand_side = (st.ball_pos[1] - p_pos[hitter, 1]) * (-M[hitter] * st.body[hitter, 2])
+    backhand = (st.body[hitter, 2] != 0) & (forehand_side < -0.1)
     h_vel, h_spin, h_speed = shot(sp, act[hitter], M[hitter], st.ball_pos[2],
-                                  dist[hitter] / sp.reach_r, move_frac, k_hit, False)
+                                  dist[hitter] / radius[hitter], move_frac, k_hit, False,
+                                  extra=jnp.where(backhand, BACKHAND, 0.0))
 
-    do_serve = (st.phase == SERVE) & (st.phase_t >= SERVE_DELAY)
+    do_serve = released & ~just & (st.ball_pos[2] <= toss_z) & (ball_vel0[2] <= 0)
     s_vel, s_spin, s_speed = shot(sp, act[st.server], M[st.server], st.ball_pos[2],
                                   0.0, 0.0, k_srv, True)
 
     contact = any_hit | do_serve
     who = jnp.where(do_serve, st.server, hitter)
-    ball_vel = jnp.where(do_serve, s_vel, jnp.where(any_hit, h_vel, st.ball_vel))
+    ball_vel = jnp.where(do_serve, s_vel, jnp.where(any_hit, h_vel, ball_vel0))
     ball_spin = jnp.where(do_serve, s_spin, jnp.where(any_hit, h_spin, st.ball_spin))
     last_hitter = jnp.where(contact, who, st.last_hitter)
     bounces = jnp.where(contact, 0, st.bounces)
@@ -310,7 +346,7 @@ def substep(sp: Sport, st: State, act, key):
     hit_ev = contact & (idx == who)
 
     # --- ball flight
-    flying = (phase != SERVE) & ~st.grounded
+    flying = ((phase != SERVE) | released) & ~st.grounded
     acc = ball_accel(sp, ball_vel, ball_spin)
     v_n = ball_vel + acc * DT
     p_n = st.ball_pos + v_n * DT
@@ -540,8 +576,11 @@ def next_point(sp: Sport, st: State) -> State:
 # ---------------------------------------------------------------------------
 # observations
 
-def observe(sp: Sport, st: State):
-    """(2, OBS_DIM) observations, each in that player's own rotated frame."""
+def observe(sp: Sport, st: State, traits: bool = False):
+    """(2, OBS_DIM) observations, each in that player's own rotated frame.
+
+    With traits, also each player's own body and the opponent's height and hand
+    (OBS_DIM_TRAITS), and the ball relative to the player's real hitting zone."""
     L = sp.half
     out = []
     for i in (0, 1):
@@ -555,7 +594,11 @@ def observe(sp: Sport, st: State):
         elig = (st.phase == RALLY) & (st.last_hitter != i) & ~st.grounded
         # must bounce before it may be hit (the serve; also the return under the two-bounce rule)
         must = (st.is_serve | st.is_return) if sp.two_bounce else st.is_serve
-        rel = b - jnp.array([me[0], me[1], sp.reach_z + st.p_z[i]])
+        if traits:
+            c = reach_centre(sp, st.body, st.p_pos, st.p_z)[i] * jnp.array([m, m, 1.0])
+            rel = b - c
+        else:
+            rel = b - jnp.array([me[0], me[1], sp.reach_z + st.p_z[i]])
         out.append(jnp.concatenate([
             me / L, mv / sp.p_vmax, st.p_z[i:i + 1],
             op / L, ov / sp.p_vmax,
@@ -568,5 +611,7 @@ def observe(sp: Sport, st: State):
                 (b[0] < 0).astype(jnp.float32), (st.phase == OVER).astype(jnp.float32),
             ]),
             rel / L,
+            *([jnp.stack([(st.body[i, 0] - tr.H_REF) / 0.1, (st.body[i, 1] - tr.H_REF) / 0.1, st.body[i, 2],
+                          (st.body[1 - i, 0] - tr.H_REF) / 0.1, st.body[1 - i, 2]])] if traits else []),
         ]))
     return jnp.stack(out)
