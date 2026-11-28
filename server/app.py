@@ -22,7 +22,8 @@ Agent ids: "scripted", "random", "idle", "<run>/<checkpoint>" from runs/, or
 "evo/<run>/<season>/<player id>" for an evolved player.
 
 Team sports (soccer_3v3, volleyball, basketball; their constants carry "kind" and "n"):
-the match agents are one id per team, frames list all 2N players (team 0 first) and add
+the match agents are one id per team, the match message adds bodies ([[height, span, hand],
+...] for all 2N players, team 0 first), frames list all 2N players (team 0 first) and add
 hold (keeper holding the ball, or the basketball handler; -1 none), clk (match clock; soccer
 and basketball) and, for basketball, sc (shot clock) and dr (the handler is dribbling). Hit
 events add team and a kind used for labels and animation; extra events: tackle, post, wall
@@ -42,7 +43,7 @@ import jax.numpy as jnp
 import numpy as np
 import websockets
 
-from sim import env, scripted, team_env, team_scripted
+from sim import env, scripted, team_env, team_scripted, traits
 from sim.scoring import make_score
 from sim.sports import SPORTS
 from server import runs as runlib
@@ -299,7 +300,8 @@ class TeamSim:
         self.next = jax.jit(partial(team_env.next_point, sp))
         self.start = jax.jit(partial(team_env.start_point, sp))
         self.scripted = [jax.jit(partial(team_scripted.team_action, sp, team=t)) for t in (0, 1)]
-        self.observe = jax.jit(partial(team_env.observe, sp))
+        self.observe = jax.jit(partial(team_env.observe, sp), static_argnames="traits")
+        self.bodies = jax.jit(partial(team_env.with_bodies, sp))
         # an evolved team: one genome drives every player of the team
         self.evo = jax.jit(jax.vmap(evolve.act, in_axes=(None, 0)))
 
@@ -366,21 +368,33 @@ class TeamSession:
         self.key = jax.random.PRNGKey(seed)
         self.agent_ids = agent_ids
         self.genomes = {}
+        self.traits = {}            # evolved team -> whether its tournament's players see bodies
+        # every player has a body: an evolved team's from its season file, the others sampled
+        # from the adult population with this match's seed (team 0's players first)
+        rng = np.random.default_rng(seed)
+        team_bodies = []
         for t, a in enumerate(agent_ids):
             if a.startswith("evo/"):
                 _, run, season, pid = a.split("/")
-                if json.loads((RUNS / run / "config.json").read_text())["sport"] != sport:
+                cfg = json.loads((RUNS / run / "config.json").read_text())
+                if cfg["sport"] != sport:
                     raise ValueError(f"{a} plays a different sport")
                 self.genomes[t] = evolve.load_player(RUNS / run, int(season), int(pid))
+                self.traits[t] = bool(cfg.get("traits", False))
+                team_bodies.append(evolve.load_body(RUNS / run, int(season), int(pid), self.sp.n))
             elif a not in BUILTIN:
                 raise ValueError(f"unknown agent {a}")
+            else:
+                team_bodies.append(traits.sample(rng, self.sp.n))
+        self.body = np.concatenate(team_bodies).astype(np.float32)
+        self.bodies = [_r(b) for b in self.body]
         self.clock = 0.0
         self._new_match()
 
     def _new_match(self):
         self.score = make_score(self.sp.name)
         self.key, k = jax.random.split(self.key)
-        self.st = self.sim.init(k)
+        self.st = self.sim.bodies(self.sim.init(k), self.body)
         self.wait = 0.0
         self._rally_reset()
         self.pending = [self._serve_event()]
@@ -406,7 +420,8 @@ class TeamSession:
                 out.append(team_scripted.random_action(self.sp, kt))
             elif t in self.genomes and int(self.st.phase) != team_env.OVER:
                 N = self.sp.n
-                out.append(self.sim.evo(self.genomes[t], self.sim.observe(self.st)[t * N:(t + 1) * N]))
+                obs = self.sim.observe(self.st, traits=self.traits[t])
+                out.append(self.sim.evo(self.genomes[t], obs[t * N:(t + 1) * N]))
             else:
                 out.append(team_scripted.idle_action(self.sp))
         return jnp.concatenate(out)
@@ -517,7 +532,8 @@ async def handle(ws):
                 make = TeamSession if msg["sport"] in TEAM_SPORTS else Session
                 session = make(msg["sport"], msg["agents"], seed=int(msg.get("seed", 0)))
                 await ws.send(json.dumps({"type": "match", "sport": msg["sport"], "agents": msg["agents"],
-                                          "score": session.score.display()}))
+                                          "score": session.score.display(),
+                                          **({"bodies": session.bodies} if isinstance(session, TeamSession) else {})}))
             elif kind == "pull" and session is not None:
                 frames, events = session.advance(int(msg.get("n", 60)))
                 await ws.send(json.dumps({"type": "frames", "frames": frames, "events": events}))
