@@ -101,5 +101,42 @@ class TennisScore:
                 "server": self.server, "winner": self.winner, "tiebreak": self.tiebreak}
 
 
+class PickleballScore:
+    """Singles side-out scoring: only the server scores, games to 11 (win by 2), best of 3.
+
+    The server serves from the right court on an even score of their own. The player
+    who received first in a game serves first in the next."""
+
+    def __init__(self):
+        self.points = [0, 0]
+        self.games = [0, 0]
+        self.server = 0
+        self.game_first = 0
+        self.winner = None
+
+    @property
+    def side(self):
+        return 1 if self.points[self.server] % 2 == 0 else -1
+
+    def point(self, w):
+        if self.winner is not None or w not in (0, 1):
+            return
+        if w != self.server:            # side out
+            self.server = w
+            return
+        self.points[w] += 1
+        a, b = self.points[w], self.points[1 - w]
+        if a >= 11 and a - b >= 2:
+            self.games[w] += 1
+            self.points = [0, 0]
+            self.game_first = self.server = 1 - self.game_first
+            if self.games[w] == 2:
+                self.winner = w
+
+    def display(self):
+        return {"points": [str(p) for p in self.points], "games": list(self.games), "sets": None,
+                "server": self.server, "winner": self.winner}
+
+
 def make_score(sport_name):
-    return BadmintonScore() if sport_name == "badminton" else TennisScore()
+    return {"badminton": BadmintonScore, "tennis": TennisScore, "pickleball": PickleballScore}[sport_name]()
