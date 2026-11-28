@@ -701,7 +701,8 @@ def substep(sp: TeamSport, st: State, act, key):
 # basketball
 
 def _rim(sp: TeamSport, pos, vel):
-    """Bounce off the ring: a torus round the rim centre (tube radius rim_t)."""
+    """Bounce off the ring: a torus round the rim centre (tube radius rim_t). Returns the new
+    pos, vel, the contact and whether it was a knock (not the ball settling in the net)."""
     c = jnp.array([sp.basket_x, 0.0, sp.rim_z])
     h = pos[:2] - c[:2]
     hn = jnp.linalg.norm(h)
@@ -716,11 +717,11 @@ def _rim(sp: TeamSport, pos, vel):
     vt = vel - vn * n
     vel = jnp.where(hit, 0.85 * vt - sp.e_rim * vn * n, vel)
     pos = jnp.where(hit, q + n * rr, pos)
-    return pos, vel, hit
+    return pos, vel, hit, hit & (vn < -0.3)
 
 
 def _board(sp: TeamSport, pos, vel):
-    """Bounce off the backboard: a 3 cm slab, edges included."""
+    """Bounce off the backboard: a 3 cm slab, edges included (returns like _rim)."""
     lo = jnp.array([sp.board_x, -sp.board_w / 2, sp.board_z])
     hi = jnp.array([sp.board_x + 0.03, sp.board_w / 2, sp.board_z + sp.board_h])
     q = jnp.clip(pos, lo, hi)
@@ -732,7 +733,7 @@ def _board(sp: TeamSport, pos, vel):
     vt = vel - vn * n
     vel = jnp.where(hit, 0.9 * vt - sp.e_board * vn * n, vel)
     pos = jnp.where(hit, q + n * sp.ball_r, pos)
-    return pos, vel, hit
+    return pos, vel, hit, hit & (vn < -0.3)
 
 
 def _unit2(v):
@@ -817,7 +818,8 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     nz = jax.random.normal(k_shot, (2,))
     s_speed = (sp.shot_vmin + (sp.shot_vmax - sp.shot_vmin) * f(a[4])) * (1.0 + sig_v * nz[0])
     s_el = jnp.deg2rad(sp.shot_elev_min + (sp.shot_elev_max - sp.shot_elev_min) * f(a[5]))
-    s_az = jnp.arctan2(basket[1] - contact[1], basket[0] - contact[0]) + 0.1 * jnp.clip(a[6], -1.0, 1.0) + sig_az * nz[1]
+    s_az = (jnp.arctan2(basket[1] - contact[1], basket[0] - contact[0]) + 0.1 * jnp.clip(a[6], -1.0, 1.0)
+            + sig_az * nz[1])
     s_vel = s_speed * jnp.array([jnp.cos(s_el) * jnp.cos(s_az), jnp.cos(s_el) * jnp.sin(s_az), jnp.sin(s_el)])
     p_vel3, p_speed = launch(sp, a, 1.0, sp.touch_vmin, sp.touch_vmax_low, sp.elev_min, sp.elev_max,
                              0.5 * press, k_pass)
@@ -913,8 +915,8 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
         c = flying & (hj < sp.p_r + sp.ball_r) & (p_n[2] < sp.body_h + p_z[j]) & (vn < 0) & (p_touch[j] > 0.15)
         v_n = jnp.where(c, v_n.at[:2].add(-(1.0 + sp.e_body) * vn * nj), v_n)
         p_n = jnp.where(c, p_n.at[:2].set(p_pos[j] + nj * (sp.p_r + sp.ball_r)), p_n)
-    p_n, v_n, rim = _rim(sp, p_n, v_n)
-    p_n, v_n, board = _board(sp, p_n, v_n)
+    p_n, v_n, rim, rim_knock = _rim(sp, p_n, v_n)
+    p_n, v_n, board, board_knock = _board(sp, p_n, v_n)
     rim, board = rim & flying, board & flying
     # the net slows a ball that dropped through the ring
     radial = jnp.linalg.norm(p_n[:2] - basket)
@@ -966,7 +968,8 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     who = idx == toucher
     events = Events(
         touch=touched & who, tackle=jnp.zeros(P, bool), block=blocked & who, catch=(caught | stole) & who,
-        serve=kickoff, launch_speed=speed, bounce=bounce | d_bounce, wall=board, post=rim, net=made,
+        serve=kickoff, launch_speed=speed, bounce=bounce | d_bounce, wall=board & board_knock,
+        post=rim & rim_knock, net=made,
         goal=counted, point_end=ended, shot=shoot & who, steal=stole & who,
     )
     return new, events
