@@ -43,7 +43,17 @@ export type Ev =
   | { type: 'match_over'; t: number; winner: number }
   | { type: 'serve'; t: number; server: number; side: number; attempt: number };
 
+export interface SportMetric {
+  points: number;
+  win_rate: number;
+  win_rate_scripted?: number | null;
+  hits_per_point: number;
+  point_len: number;
+  reasons: Record<string, number>;
+}
+
 export interface Metric {
+  per_sport?: Record<string, SportMetric>;
   update: number;
   steps: number;
   wall: number;
@@ -65,4 +75,23 @@ export interface Run {
   sport: string;
   meta: Record<string, unknown>;
   metrics: Metric[];
+}
+
+export interface Rate {
+  win: number;
+  ci95: number;
+  points: number;
+}
+
+export interface Comparison {
+  name: string;
+  created: string;
+  multi: string;
+  sports: Record<string, {
+    specialist: string;
+    head_to_head: Rate;
+    vs_scripted: { specialist: Rate; multi: Rate };
+    curves: { specialist: [number, number][]; multi: [number, number][] };
+    steps_to: Record<string, { specialist: number | null; multi: number | null }>;
+  }>;
 }

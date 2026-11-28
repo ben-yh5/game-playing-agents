@@ -6,7 +6,7 @@ import { Figure, type HitCue } from './figure';
 import { buildHall, type HallDims } from './hall';
 import { C, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
-import type { Ev, Frame, Run, Score, SportConsts } from './types';
+import type { Comparison, Ev, Frame, Run, Score, SportConsts } from './types';
 
 const WS_PORT = new URLSearchParams(location.search).get('port') ?? '8777';
 const WS_URL = `ws://${location.hostname || 'localhost'}:${WS_PORT}`;
@@ -151,7 +151,7 @@ function onMessage(m: any) {
       setLoading(null);
       break;
     case 'runs':
-      renderRuns($('runs'), m.runs as Run[]);
+      renderRuns($('runs'), m.runs as Run[], (m.comparisons ?? []) as Comparison[]);
       break;
     case 'error':
       pb.pending = false;

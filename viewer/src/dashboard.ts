@@ -1,6 +1,6 @@
 // Training dashboard: small line charts from runs/<name>/metrics.jsonl.
 import { C } from './look';
-import type { Metric, Run } from './types';
+import type { Comparison, Metric, Run, SportMetric } from './types';
 
 interface Series {
   name: string;
@@ -85,7 +85,8 @@ function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: nu
     g.globalAlpha = 0.5;
     g.fillStyle = C.ink;
     g.font = FONT;
-    const fmt = (v: number) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2));
+    const fmt = (v: number) =>
+      Math.abs(v) >= 1e6 ? `${(v / 1e6).toFixed(0)}M` : Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2);
     g.fillText(fmt(y1), 2, T + 8);
     g.fillText(fmt(y0), 2, H - B);
     g.fillText(fmt(x0), L, H - 3);
@@ -128,39 +129,91 @@ function fmtTime(s: number) {
   return h ? `${h}h ${m}m` : `${m}m ${Math.floor(s % 60)}s`;
 }
 
-export function renderRuns(el: HTMLElement, runs: Run[]) {
+const pct = (x: number) => `${(x * 100).toFixed(1)}%`;
+const msteps = (x: number | null) => (x === null ? 'not reached' : `${(x / 1e6).toFixed(0)}M steps`);
+
+function renderComparison(c: Comparison) {
+  const card = document.createElement('div');
+  card.className = 'run';
+  card.innerHTML = `<div class="run-head"><b>Specialist vs multi-sport</b><span class="tag">${c.multi}</span></div>
+    <div class="run-sub">compare-${c.name} · ${c.created}</div>`;
+  for (const [sport, r] of Object.entries(c.sports)) {
+    const h = r.head_to_head;
+    const sub = document.createElement('div');
+    sub.className = 'cmp';
+    sub.innerHTML = `<div class="cmp-head">${sport}</div>
+      <table class="cmp-table">
+        <tr><td>Head to head</td><td>specialist wins ${pct(h.win)} ± ${pct(h.ci95)} <small>(${h.points} pts)</small></td></tr>
+        <tr><td>vs scripted bot</td><td>specialist ${pct(r.vs_scripted.specialist.win)} · multi ${pct(r.vs_scripted.multi.win)}</td></tr>
+        <tr><td>Reach 50% vs bot</td><td>specialist ${msteps(r.steps_to['0.5'].specialist)} · multi ${msteps(r.steps_to['0.5'].multi)}</td></tr>
+        <tr><td>Reach 80% vs bot</td><td>specialist ${msteps(r.steps_to['0.8'].specialist)} · multi ${msteps(r.steps_to['0.8'].multi)}</td></tr>
+      </table>`;
+    sub.appendChild(
+      chart(
+        `Win rate vs scripted bot by ${sport} steps`,
+        [
+          { name: `specialist (${r.specialist})`, color: C.ink, pts: r.curves.specialist },
+          { name: `multi-sport (${c.multi})`, color: '#e4572e', pts: r.curves.multi },
+        ],
+        { yMin: 0, yMax: 1, ref: 0.5 },
+      ),
+    );
+    card.appendChild(sub);
+  }
+  return card;
+}
+
+function sportCharts(sport: string, ms: Metric[], get: (m: Metric) => SportMetric | undefined) {
+  const pick = (f: (x: SportMetric) => number | null | undefined) => pts(ms, (m) => {
+    const x = get(m);
+    return x ? f(x) : null;
+  });
+  const prefix = sport ? `${sport}: ` : '';
+  return [
+    chart(
+      `${prefix}win rate`,
+      [
+        { name: 'vs pool', color: '#e4572e', pts: pick((x) => x.win_rate) },
+        { name: 'vs scripted', color: '#2a7fb8', pts: pick((x) => x.win_rate_scripted), dots: true },
+      ],
+      { yMin: 0, yMax: 1, ref: 0.5 },
+    ),
+    chart(`${prefix}rally length (hits / point)`, [{ name: 'hits', color: '#2f9e6e', pts: pick((x) => x.hits_per_point) }], { yMin: 0 }),
+    chart(
+      `${prefix}how points end`,
+      Object.keys(REASON_COLORS).map((r) => ({ name: r.replace('_', ' '), color: REASON_COLORS[r], pts: pick((x) => x.reasons?.[r]) })),
+      { yMin: 0, yMax: 1 },
+    ),
+  ];
+}
+
+export function renderRuns(el: HTMLElement, runs: Run[], comparisons: Comparison[] = []) {
   el.innerHTML = '';
+  for (const c of comparisons) el.appendChild(renderComparison(c));
   if (!runs.length) {
-    el.innerHTML = `<div class="empty"><b>No training runs yet.</b><br>Training hasn't been started.
+    el.innerHTML += `<div class="empty"><b>No training runs yet.</b><br>Training hasn't been started.
       Runs show up here once one writes <code>runs/&lt;name&gt;/metrics.jsonl</code>.</div>`;
     return;
   }
   for (const run of runs) {
     const ms = run.metrics;
     const last = ms[ms.length - 1];
+    const sports = last?.per_sport ? Object.keys(last.per_sport) : [run.sport];
+    const multi = sports.length > 1;
     const card = document.createElement('div');
     card.className = 'run';
-    card.innerHTML = `<div class="run-head"><b>${run.name}</b><span class="tag">${run.sport}</span></div>
-      <div class="run-sub">${last ? `${(last.steps / 1e6).toFixed(2)}M steps · update ${last.update} · ${fmtTime(last.wall)} · ${Math.round(last.sps)} steps/s · pool ${last.pool_size}` : 'no updates logged yet'}</div>`;
+    card.innerHTML = `<div class="run-head"><b>${run.name}</b><span class="tag">${sports.join(' + ')}</span></div>
+      <div class="run-sub">${last ? `${(last.steps / 1e6).toFixed(1)}M steps${multi ? ' per sport' : ''} · update ${last.update} · ${fmtTime(last.wall)} · pool ${last.pool_size}` : 'no updates logged yet'}</div>`;
     const grid = document.createElement('div');
     grid.className = 'charts';
+    for (const sport of sports)
+      grid.append(...sportCharts(multi ? sport : '', ms, (m) => (m.per_sport?.[sport] ?? (m as unknown as SportMetric))));
     grid.append(
-      chart(
-        'Win rate',
-        [
-          { name: 'vs pool', color: '#e4572e', pts: pts(ms, (m) => m.win_rate) },
-          { name: 'vs scripted', color: '#2a7fb8', pts: pts(ms, (m) => m.win_rate_scripted), dots: true },
-        ],
-        { yMin: 0, yMax: 1, ref: 0.5 },
-      ),
-      chart('Rally length (hits / point)', [{ name: 'hits', color: '#2f9e6e', pts: pts(ms, (m) => m.hits_per_point) }], { yMin: 0 }),
-      chart('Point length (s)', [{ name: 'seconds', color: '#1f2328', pts: pts(ms, (m) => m.point_len) }], { yMin: 0 }),
-      chart(
-        'How points end',
-        Object.keys(REASON_COLORS).map((r) => ({ name: r.replace('_', ' '), color: REASON_COLORS[r], pts: pts(ms, (m) => m.reasons?.[r]) })),
-        { yMin: 0, yMax: 1 },
-      ),
-      chart('Policy entropy', [{ name: 'entropy', color: '#1f2328', pts: pts(ms, (m) => m.entropy) }]),
+      chart('Point length (s)', sports.map((sport, i) => ({
+        name: sport, color: [C.ink, '#e4572e', '#2a7fb8'][i % 3],
+        pts: pts(ms, (m) => (m.per_sport?.[sport] ?? (m as unknown as SportMetric)).point_len),
+      })), { yMin: 0 }),
+      chart('Policy entropy', [{ name: 'entropy', color: C.ink, pts: pts(ms, (m) => m.entropy) }]),
       chart(
         'Losses',
         [

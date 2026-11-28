@@ -120,3 +120,9 @@ input[type='checkbox'] { accent-color: var(--ink); margin: 0 4px 0 0; }
   position: fixed; bottom: 64px; left: 50%; transform: translateX(-50%); z-index: 9;
   background: var(--ink); color: #fff; border-radius: 8px; padding: 6px 12px; display: none;
 }
+.cmp { margin-top: 8px; }
+.cmp-head { font-weight: 600; text-transform: capitalize; margin-bottom: 2px; }
+.cmp-table { border-collapse: collapse; font-size: 12px; margin-bottom: 6px; }
+.cmp-table td { padding: 1px 10px 1px 0; }
+.cmp-table td:first-child { color: var(--muted); }
+.cmp-table small { color: var(--muted); }
