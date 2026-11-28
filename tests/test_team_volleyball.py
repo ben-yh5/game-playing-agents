@@ -116,6 +116,15 @@ def test_net_touch_is_a_fault():
     assert int(st.winner) == 1 and R[int(st.reason)] == "net_touch"
 
 
+def test_take_off_turns_most_of_the_run_up_into_height():
+    st = rally([-4.0, 0, 6.0], [0, 0, 0], last=2, touches=3)
+    st = st._replace(p_pos=st.p_pos.at[0].set(jnp.array([-3.0, 0.0])), p_vel=st.p_vel.at[0].set(jnp.array([4.0, 0.0])))
+    run = idle(V).at[0, 0].set(1.0)
+    st, _, _ = stepper(V)(st, run.at[0, 2].set(1.0))
+    assert float(st.p_z[0]) > 0
+    assert float(st.p_vel[0, 0]) < te.JUMP_CARRY * V.p_vmax + 0.1, "no steering or full run-up speed in the air"
+
+
 def test_serve_from_behind_the_end_line_and_jump_serve_is_faster():
     st = te.init_state(V, jax.random.PRNGKey(2), team=0)
     assert float(st.p_pos[0, 0]) < -V.half and int(st.server) == 0

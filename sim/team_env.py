@@ -32,6 +32,10 @@ HOLD_MIN = 0.6          # a keeper holds the ball at least this long ...
 HOLD_MAX = 4.0          # ... and at most this long (futsal's 4 seconds), then drops it
 ROLL_VZ = 0.6           # a floor contact slower than this (after the bounce) rolls
 TACKLE_VMAX = 10.0
+SHIELD_T = 0.6          # a ball the last toucher played this recently and still has in reach ...
+STEAL_KICK = 0.3        # ... is won by an opponent's kick only with this chance per attempt,
+STEAL_TACKLE = 0.6      # ... or by a tackle with this one; a failed attempt waits touch_cool
+JUMP_CARRY = 0.35       # share of the run-up speed kept at take-off (the rest goes into height)
 PRED_DT = 0.05
 PRED_STEPS = 60
 
@@ -333,7 +337,7 @@ def substep(sp: TeamSport, st: State, act, key):
     play = st.phase == PLAY
     setp = st.phase == SET
     held = st.holder >= 0
-    k_touch, k_block, k_rel = jax.random.split(key, 3)
+    k_touch, k_block, k_rel, k_steal = jax.random.split(key, 4)
     zero3 = jnp.zeros(3)
 
     # --- players
@@ -385,7 +389,9 @@ def substep(sp: TeamSport, st: State, act, key):
     p_vz = st.p_vz
     if sp.jump_v > 0:
         may = ~setp | (idx == st.server)     # the server may jump before a jump serve
-        p_vz = jnp.where((act[:, 2] > 0.5) & grounded & may, sp.jump_v, p_vz)
+        take_off = (act[:, 2] > 0.5) & grounded & may
+        p_vz = jnp.where(take_off, sp.jump_v, p_vz)
+        p_vel = jnp.where(take_off[:, None], JUMP_CARRY * p_vel, p_vel)
     p_vz = p_vz - G * DT
     p_z = st.p_z + p_vz * DT
     p_vz = jnp.where(p_z <= 0.0, 0.0, p_vz)
@@ -408,7 +414,14 @@ def substep(sp: TeamSport, st: State, act, key):
         d_catch = jnp.linalg.norm(ball[None] - jnp.concatenate([p_pos, (1.0 + p_z)[:, None]], 1), axis=1)
         catch = (free & ready & trig & keeper & (p_recover <= 0) & in_box(own_feet) & in_box(own_ball)
                  & (d_catch < sp.catch_r) & (ball[2] < 2.4))
-        cand = kick | tackle | catch
+        # challenging a dribbler who has the ball under control only sometimes wins it
+        lt = jnp.clip(st.last_touch, 0)
+        shielded = ((st.last_touch >= 0) & (team != team[lt]) & (st.p_touch[lt] < SHIELD_T)
+                    & (hd[lt] < sp.reach_r + 0.25))
+        won = jax.random.uniform(k_steal, (P,)) < jnp.where(tackle & ~kick, STEAL_TACKLE, STEAL_KICK)
+        failed = (kick | tackle) & ~catch & shielded & ~won
+        p_touch = jnp.where(failed, 0.0, p_touch)
+        cand = (kick | tackle | catch) & ~failed
         dist_c = jnp.where(catch, d_catch, hd)
         reach = jnp.where(tackle & ~kick, sp.tackle_r, jnp.where(catch, sp.catch_r, sp.reach_r))
         blk = zP
@@ -430,7 +443,7 @@ def substep(sp: TeamSport, st: State, act, key):
     vmin, vmax, emin, emax = touch_range(sp, ball[2], p_z[who] > 0.05)
     if soccer:
         vmax = jnp.where(tackle[who] & ~kick[who], TACKLE_VMAX, vmax)
-    diff = (dist_c[who] / reach[who]) ** 2 + jnp.clip(rel_speed[who] / 25.0, 0.0, 1.0)
+    diff = 0.5 * (dist_c[who] / reach[who]) ** 2 + jnp.clip(rel_speed[who] / 25.0, 0.0, 1.0)
     t_vel, t_speed = launch(sp, act[who], m[who], vmin, vmax, emin, emax, diff, k_touch)
 
     touch_ev = zP
@@ -504,13 +517,14 @@ def substep(sp: TeamSport, st: State, act, key):
     clock, goals = st.clock, st.goals
 
     if soccer:
-        # body contact: the ball rebounds off players (and is pushed along by a runner)
+        # body contact: the ball rebounds off players (and is pushed along by a runner); not off
+        # the player who just kicked it, whose foot went through from behind the ball
         for j in range(P):
             dj = p_n[:2] - p_pos[j]
             hj = jnp.linalg.norm(dj)
             nj = dj / (hj + 1e-9)
             vn = jnp.dot(v_n[:2] - p_vel[j], nj)
-            c = flying & (hj < sp.p_r + sp.ball_r) & (p_n[2] < sp.body_h + p_z[j]) & (vn < 0)
+            c = flying & (hj < sp.p_r + sp.ball_r) & (p_n[2] < sp.body_h + p_z[j]) & (vn < 0) & (p_touch[j] > 0.15)
             v_n = jnp.where(c, v_n.at[:2].add(-(1.0 + sp.e_body) * vn * nj), v_n)
             p_n = jnp.where(c, p_n.at[:2].set(p_pos[j] + nj * (sp.p_r + sp.ball_r)), p_n)
         p_n, v_n, post = _posts(sp, p_n, v_n)

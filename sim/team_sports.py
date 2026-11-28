@@ -95,7 +95,7 @@ _SOCCER = dict(
     p_r=0.3, p_vmax=7.0, p_amax=6.0, reach_r=0.75, reach_z=2.0, x_back=0.0, y_side=0.0,
     # foot strikes up to ~28 m/s (hard shots), headers up to ~12 m/s
     touch_vmin=1.0, touch_vmax_low=28.0, touch_vmax_high=12.0, touch_low_z=0.5, touch_high_z=1.7,
-    elev_min=0.0, elev_max=60.0, sigma0=1.0, sigma1=5.0, touch_cool=0.3, point_time_max=0.0,
+    elev_min=0.0, elev_max=60.0, sigma0=2.0, sigma1=8.0, touch_cool=0.3, point_time_max=0.0,
     e_wall=0.6, wall_t=0.85, goal_d=1.0, post_r=0.04, e_post=0.7, e_body=0.3, body_h=1.8,
     catch_r=1.1, throw_vmax=20.0, tackle_r=1.3, tackle_time=0.8, tackle_speed=0.3,
     half_len=180.0,
@@ -118,7 +118,7 @@ SOCCER_3V3 = TeamSport(
 # 66-68 cm round (r = 0.1066 m), 260-280 g. Drag C_D ~0.4 (assumption between the
 # subcritical ~0.45 and post-crisis ~0.2 values for volleyballs): terminal velocity ~18 m/s.
 # Sand: the first floor contact ends the rally, so the bounce barely matters.
-# Players: sand slows them (5 m/s), jump ~0.5 m (3.1 m/s), standing reach 2.5 m, block
+# Players: sand slows them (5 m/s), jump ~0.55 m (3.3 m/s), standing reach 2.5 m, block
 # hands to ~2.45 m standing. Spikes reach ~25-28 m/s, sets and passes far less.
 _VA = 3.14159265 * 0.1066**2
 VOLLEYBALL = TeamSport(
@@ -126,8 +126,8 @@ VOLLEYBALL = TeamSport(
     ball_r=0.1066, drag_k=0.5 * 1.2 * 0.4 * _VA / 0.27, e_floor=0.25, mu_floor=0.6, alpha=2 / 3,
     p_r=0.3, p_vmax=5.0, p_amax=8.0, reach_r=1.15, reach_z=1.35, x_back=4.0, y_side=3.0,
     touch_vmin=2.0, touch_vmax_low=16.0, touch_vmax_high=27.0, touch_low_z=1.2, touch_high_z=3.1,
-    elev_min=-60.0, elev_max=85.0, sigma0=1.0, sigma1=6.0, touch_cool=0.3, point_time_max=30.0,
-    jump_v=3.1, net_h=2.43, p_x_min=0.15, net_touch_x=0.25, block_top=2.45, standing_frac=0.35,
+    elev_min=-60.0, elev_max=85.0, sigma0=1.0, sigma1=4.0, touch_cool=0.3, point_time_max=30.0,
+    jump_v=3.3, net_h=2.43, p_x_min=0.15, net_touch_x=0.25, block_top=2.45, standing_frac=0.35,
     serve_vmin=8.0, serve_vmax=19.0, serve_vmax_jump=25.0, serve_elev_min=-15.0, serve_elev_max=40.0,
     serve_z=2.55, serve_back=1.0,
 )

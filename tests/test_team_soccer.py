@@ -173,6 +173,21 @@ def test_tackle_reaches_further_than_a_kick_then_recovers():
     assert float(jnp.linalg.norm(s3.p_vel[2])) <= S2.p_vmax * S2.tackle_speed + 1e-4
 
 
+def test_a_dribbler_keeps_the_ball_from_most_challenges():
+    st = live(S2, [0, 0, S2.ball_r], [0, 0, 0], last_touch=jnp.int32(0))
+    st = st._replace(p_pos=st.p_pos.at[0].set(jnp.array([-0.4, 0.0])).at[2].set(jnp.array([0.5, 0.0])),
+                     p_touch=st.p_touch.at[0].set(0.1))
+    step = jax.vmap(lambda s, a: te.step(S2, s, a))
+    many = lambda s: jax.tree_util.tree_map(lambda x: jnp.stack([x] * 200), s)._replace(
+        key=jax.random.split(jax.random.PRNGKey(0), 200))
+    acts = jnp.stack([kick_act(S2, 2, speed=0.0)] * 200)
+    _, ev, _ = step(many(st), acts)
+    won = float(np.mean(np.asarray(ev.touch[:, 2])))
+    assert abs(won - te.STEAL_KICK) < 0.1, "a challenge on a controlled ball wins it ~30% of the time"
+    _, ev, _ = step(many(st._replace(p_touch=st.p_touch.at[0].set(1.0))), acts)
+    assert np.asarray(ev.touch[:, 2]).all(), "a loose ball is always won"
+
+
 def test_keeper_catches_only_in_its_area_then_releases():
     sp = S3
     st = live(sp, [-11.0, 0, 0.8], [-6, 0, 0])
