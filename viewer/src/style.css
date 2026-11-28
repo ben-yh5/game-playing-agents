@@ -65,17 +65,25 @@ input[type='checkbox'] { accent-color: var(--ink); margin: 0 4px 0 0; }
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: center;
   max-width: calc(100vw - 24px); padding: 5px 8px;
 }
-#bar .speeds, #bar .cams { display: flex; gap: 1px; }
-#bar .speeds button, #bar .cams button { padding: 2px 7px; color: var(--muted); }
-#bar .speeds button.on, #bar .cams button.on { color: #fff; }
+#bar .speeds { display: flex; gap: 1px; }
+#bar .speeds button { padding: 2px 7px; color: var(--muted); }
+#bar .speeds button.on { color: #fff; }
+.view { display: flex; align-items: center; gap: 6px; color: var(--muted); }
 #play { width: 30px; }
 #scrub { width: 180px; accent-color: var(--ink); }
 #clock { min-width: 48px; text-align: right; color: var(--muted); }
 .sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
 .toggle { display: flex; align-items: center; color: var(--muted); cursor: pointer; padding: 0 4px; }
 
-#help { position: fixed; left: 14px; bottom: 14px; z-index: 4; font-size: 11px; line-height: 1.5; color: var(--muted); max-width: 300px; }
-@media (max-width: 1400px) { #help { display: none; } }
+#nav { right: 12px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px; }
+#nav button { width: 30px; height: 30px; padding: 0; font-size: 16px; line-height: 1; color: var(--ink); }
+#nav .nsep { width: 18px; height: 1px; background: var(--line); margin: 2px 0; }
+#help { right: 56px; top: 50%; transform: translateY(-50%); display: none; font-size: 12px; max-width: 360px; }
+#help.open { display: block; }
+#help b { display: block; font-weight: 600; margin: 4px 0 2px; }
+#help table { border-collapse: collapse; margin-bottom: 4px; }
+#help td { padding: 1px 12px 1px 0; vertical-align: top; }
+#help td:first-child { color: var(--muted); white-space: nowrap; }
 
 #labels { position: fixed; inset: 0; pointer-events: none; z-index: 4; overflow: hidden; }
 .label {

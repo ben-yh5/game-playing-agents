@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { BallView } from './ball';
-import { MODES, Rig } from './camera';
+import { MODES, Rig, type Mode } from './camera';
 import { renderRuns } from './dashboard';
 import { Figure, type HitCue } from './figure';
 import { buildHall, type HallDims } from './hall';
@@ -210,15 +210,28 @@ const speedBtns = SPEEDS.map((s) => {
 });
 speedBtns[3].classList.add('on');
 
-const camBtns = MODES.map((m) => {
-  const b = document.createElement('button');
-  b.textContent = m.key;
-  b.title = `${m.label} (${m.key})`;
-  b.onclick = () => rig.setMode(m.mode);
-  $('cams').appendChild(b);
-  return { b, m };
-});
-rig.onModeChange = (mode) => camBtns.forEach(({ b, m }) => b.classList.toggle('on', m.mode === mode));
+const viewSel = $<HTMLSelectElement>('view');
+viewSel.innerHTML = MODES.map((m) => `<option value="${m.mode}">${m.label}  (${m.key})</option>`).join('');
+viewSel.onchange = () => {
+  rig.setMode(viewSel.value as Mode);
+  viewSel.blur();               // so number keys and WASD go back to the camera
+};
+rig.onModeChange = (mode) => (viewSel.value = mode);
+
+// on-screen camera buttons; holding one repeats it
+for (const b of document.querySelectorAll<HTMLButtonElement>('#nav [data-nav]')) {
+  const [kind, amt] = b.dataset.nav!.split(':');
+  let timer = 0;
+  const fire = () => rig.nudge(kind as 'zoom' | 'yaw' | 'pitch', Number(amt));
+  const stop = () => clearInterval(timer);
+  b.addEventListener('pointerdown', () => {
+    fire();
+    timer = window.setInterval(fire, 160);
+  });
+  b.addEventListener('pointerup', stop);
+  b.addEventListener('pointerleave', stop);
+}
+$('helpBtn').onclick = () => $('help').classList.toggle('open');
 rig.setMode('broadcast');
 
 const scrub = $<HTMLInputElement>('scrub');

@@ -56,6 +56,8 @@ export class Rig {
   private pitchOff = 0;
   private lookIdle = 0;
   private povFov = POV_FOV;
+  // on-screen nav buttons queue moves that are applied smoothly
+  private nav = { zoom: 0, yaw: 0, pitch: 0 };
 
   constructor(public cam: THREE.PerspectiveCamera, dom: HTMLElement) {
     const c = new MapControls(cam, dom);
@@ -138,6 +140,36 @@ export class Rig {
     }, { passive: true });
   }
 
+  /** Queue a smooth zoom (log scale, + = out), turn (radians) or tilt (radians, + = lower). */
+  nudge(kind: 'zoom' | 'yaw' | 'pitch', amount: number) {
+    this.tween = null;
+    if (this.mode === 'orbit') this.setMode('free');
+    this.nav[kind] += amount;
+  }
+
+  private applyNav(dt: number) {
+    const k = 1 - Math.exp(-dt * 10);
+    const z = this.nav.zoom * k;
+    const y = this.nav.yaw * k;
+    const p = this.nav.pitch * k;
+    this.nav.zoom -= z;
+    this.nav.yaw -= y;
+    this.nav.pitch -= p;
+    if (isPov(this.mode)) {
+      this.povFov = THREE.MathUtils.clamp(this.povFov * Math.exp(z), 30, 100);
+      this.yawOff = THREE.MathUtils.clamp(this.yawOff + y, -1.3, 1.3);
+      this.pitchOff = THREE.MathUtils.clamp(this.pitchOff - p, -0.8, 0.8);
+      if (y || p) this.lookIdle = 0;
+      return;
+    }
+    const c = this.controls;
+    const sph = new THREE.Spherical().setFromVector3(this.cam.position.clone().sub(c.target));
+    sph.radius = THREE.MathUtils.clamp(sph.radius * Math.exp(z), c.minDistance, c.maxDistance);
+    sph.theta += y;
+    sph.phi = THREE.MathUtils.clamp(sph.phi + p, 0.05, c.maxPolarAngle);
+    this.cam.position.copy(c.target).add(new THREE.Vector3().setFromSpherical(sph));
+  }
+
   setMode(m: Mode) {
     const wasPov = isPov(this.mode);
     this.mode = m;
@@ -205,6 +237,7 @@ export class Rig {
 
   update(dt: number, ctx: CamContext) {
     ctx.figures.forEach((f, i) => f.setFirstPerson(this.mode === `pov${i}`));
+    this.applyNav(dt);
     if (isPov(this.mode)) return this.updatePov(dt, ctx);
 
     const c = this.controls;

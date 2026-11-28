@@ -27,17 +27,42 @@
       <span id="clock">0.0s</span>
       <button id="live" title="Jump to the newest simulated frame">Latest</button>
       <span class="sep"></span>
-      <div class="cams" id="cams"></div>
+      <label class="view">View <select id="view"></select></label>
       <span class="sep"></span>
       <label class="toggle"><input type="checkbox" id="bigBall" checked />Big ball</label>
       <label class="toggle"><input type="checkbox" id="trail" checked />Trail</label>
       <button id="dashBtn">Training</button>
     </div>
 
-    <div id="help">
-      drag pan · right-drag or shift-drag orbit &amp; tilt · scroll zoom · double-click fly to · WASD / Q E move &amp; turn<br />
-      1–6 views · 7 8 player's eyes (drag to look, scroll to zoom) · 0 free<br />
-      space pause · ← → skip 3 s
+    <div class="panel" id="nav">
+      <button data-nav="zoom:-0.4" title="Zoom in">+</button>
+      <button data-nav="zoom:0.4" title="Zoom out">−</button>
+      <span class="nsep"></span>
+      <button data-nav="yaw:0.35" title="Rotate left">⟲</button>
+      <button data-nav="yaw:-0.35" title="Rotate right">⟳</button>
+      <span class="nsep"></span>
+      <button data-nav="pitch:-0.15" title="Look from higher up">⤒</button>
+      <button data-nav="pitch:0.15" title="Look from lower down">⤓</button>
+      <span class="nsep"></span>
+      <button id="helpBtn" title="Controls">?</button>
+    </div>
+
+    <div class="panel" id="help">
+      <b>Mouse / trackpad</b>
+      <table>
+        <tr><td>Drag</td><td>pan across the ground</td></tr>
+        <tr><td>Right-drag or Shift-drag</td><td>orbit and tilt</td></tr>
+        <tr><td>Scroll / pinch</td><td>zoom toward the cursor</td></tr>
+        <tr><td>Double-click</td><td>fly to that spot</td></tr>
+      </table>
+      <b>Keys</b>
+      <table>
+        <tr><td>1–6</td><td>views (3–5 keep tracking)</td></tr>
+        <tr><td>7 · 8</td><td>Red's · Blue's eyes (drag to look, scroll to zoom)</td></tr>
+        <tr><td>0</td><td>free</td></tr>
+        <tr><td>W A S D · Q E</td><td>move · turn (Shift = faster)</td></tr>
+        <tr><td>Space · ← →</td><td>pause · skip 3 s</td></tr>
+      </table>
     </div>
 
     <aside class="panel" id="dash">
