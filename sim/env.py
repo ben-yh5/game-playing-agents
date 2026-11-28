@@ -33,6 +33,7 @@ HAND_OFFSET = 0.2                 # the reach centre sits this share of the reac
 BACKHAND = 0.3                    # extra shot difficulty on the backhand side
 HIST = 8                          # decision steps of world history kept for reaction delays (0.4 s)
 SNAP = 20                         # ball pos/vel/spin, both players' pos/vel, landing prediction
+TIRE_T = 15.0                     # seconds of rally after which a player is fully tired
 PRED_DT = 1.0 / 60.0
 PRED_STEPS = 180
 
@@ -275,7 +276,9 @@ def substep(sp: Sport, st: State, act, key):
     # --- players
     des = act[:, 0:2]
     n = jnp.linalg.norm(des, axis=1, keepdims=True)
-    des = des / jnp.maximum(n, 1.0) * sp.p_vmax * M[:, None]
+    # tiring: top speed drops by the player's fatigue share over a long rally
+    vmax = sp.p_vmax * (1.0 - st.body[:, 5] * jnp.clip(st.t / TIRE_T, 0.0, 1.0))
+    des = des / jnp.maximum(n, 1.0) * (vmax * M)[:, None]
     dv = des - st.p_vel
     dvn = jnp.linalg.norm(dv, axis=1, keepdims=True)
     dv = dv * jnp.minimum(1.0, sp.p_amax * DT / (dvn + 1e-9))
