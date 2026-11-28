@@ -4,7 +4,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sim import team_env as te, team_scripted as ts
-from sim.team_sports import SOCCER_3V3, VOLLEYBALL
+from sim.team_sports import BASKETBALL, SOCCER_3V3, VOLLEYBALL
 
 
 def run(sp, seconds, n_envs=4, seed=0):
@@ -46,3 +46,14 @@ def test_scripted_volleyball_plays_three_touch_rallies():
     third = sum(int(((s.touches == 3) & ~s.is_serve & e.touch.any(1)).sum()) for e, s in hist)
     assert len(reasons) >= 4 and reasons.count("winner") >= 2
     assert third >= 4, "pass, set and attack"
+
+
+def test_scripted_basketball_shoots_both_kinds_passes_and_scores():
+    sp = BASKETBALL
+    hist = run(sp, 60.0)
+    reasons = [te.REASONS[int(s.reason[b])] for e, s in hist for b in np.flatnonzero(e.point_end)]
+    shots = [(b, int(s.shot_val[b])) for e, s in hist for b in np.flatnonzero(e.shot.any(1))]
+    passes = sum(int((e.touch & ~e.shot & ~e.catch & ~e.block & ~e.steal).sum()) for e, _ in hist)
+    assert reasons.count("one_point") >= 2 and reasons.count("two_points") >= 2
+    assert {v for _, v in shots} == {1, 2} and len(shots) >= 20
+    assert passes >= 10

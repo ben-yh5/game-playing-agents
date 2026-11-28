@@ -704,7 +704,8 @@ def _rim(sp: TeamSport, pos, vel):
     """Bounce off the ring: a torus round the rim centre (tube radius rim_t)."""
     c = jnp.array([sp.basket_x, 0.0, sp.rim_z])
     h = pos[:2] - c[:2]
-    u = h / (jnp.linalg.norm(h) + 1e-9)
+    hn = jnp.linalg.norm(h)
+    u = jnp.where(hn > 1e-6, h / (hn + 1e-12), jnp.array([1.0, 0.0]))
     q = c + jnp.array([u[0], u[1], 0.0]) * (sp.rim_r + sp.rim_t)      # nearest point of the tube's axis
     d = pos - q
     dist = jnp.linalg.norm(d)
