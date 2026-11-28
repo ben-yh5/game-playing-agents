@@ -13,10 +13,9 @@
 
     <div class="panel" id="score"></div>
 
-    <div class="panel" id="match">
-      <label><span><i class="chip c0"></i>Red</span> <select id="agent0"></select></label>
-      <label><span><i class="chip c1"></i>Blue</span> <select id="agent1"></select></label>
-      <button id="newMatch">New match</button>
+    <div class="panel" id="matchup">
+      <div id="muCaption" class="mu-cap"></div>
+      <div class="mu-actions"><button id="muNext" class="primary">Next matchup ›</button><a id="muPick">Choose players</a></div>
     </div>
 
     <div class="panel" id="bar">
@@ -65,8 +64,10 @@
       </table>
     </div>
 
-    <nav id="topnav" class="panel"><select id="sport" title="Sport"></select><a id="tabWatch">Watch</a><a id="tabTrain">Train</a></nav>
-    <section id="trainPage"></section>
+    <nav id="topnav" class="panel"><div id="sports" class="seg"></div><span class="tsep"></span><div id="tabs" class="seg"></div></nav>
+    <section id="playersPage" class="page"></section>
+    <section id="seasonsPage" class="page"></section>
+    <section id="labPage" class="page"></section>
 
     <div id="loading"><div class="panel"><b id="loadingText">Connecting…</b><div class="sub" id="loadingSub"></div></div></div>
     <div id="toast"></div>

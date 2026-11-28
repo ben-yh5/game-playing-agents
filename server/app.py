@@ -3,23 +3,22 @@
 Run:  uv run python -m server.app        (ws://localhost:8777)
 
 Protocol (JSON messages):
-  server -> hello   {sports: {name: constants}, agents: {sport: [ids]}, frame_dt}
+  server -> hello   {sports: {name: constants}, frame_dt}
   client -> match   {sport, agents: [id, id]}         start a new match
+  server -> match   {..., names, styles (in words), bodies}
   client -> pull    {n}                               ask for the next n frames
   server -> frames  {frames: [...], events: [...]}
-  client -> runs    {}                                training runs + metrics
-  server -> runs    {runs: [{name, sport, meta, metrics: [...]}]}
 
 A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
             p: [[x, y, z, vx, vy, swing], [...]]} in the sim frame (z up, net at x=0).
-  client -> watch_runs {}                             follow runs: runs_delta every 2 s
+  client -> watch_runs {}                             tournaments: runs, then runs_delta every 2 s
   client -> start_run  {spec: {name, sport, seasons, settings...}} new tournament
   client -> continue_run {spec: {name, seasons, settings...}} / stop_run {name}
   client -> season {name, season}                     one season's standings and stats
   client -> delete_run {name}                         delete a paused tournament for good
 
-Agent ids: "scripted", "random", "idle", "<run>/<checkpoint>" from runs/, or
-"evo/<run>/<season>/<player id>" for an evolved player.
+Agent ids: "scripted" (the baseline bot) or "evo/<run>/<season>/<player id>" for a player
+of a style tournament.
 
 Team sports (soccer_3v3, volleyball, basketball; their constants carry "kind" and "n"):
 the match agents are one id per team, the match message adds bodies ([[height, span, hand],
@@ -48,38 +47,12 @@ from sim.scoring import make_score
 from sim.sports import SPORTS
 from server import runs as runlib
 from sim.team_sports import TEAM_SPORTS
-from train import evolve, league, networks
+from train import evolve
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 POST_POINT = 1.6      # seconds to keep simulating after a point before the next serve
 POST_MATCH = 4.0
-BUILTIN = ["scripted", "random", "idle"]
-
-
-def list_agents():
-    """Agent ids per sport, plus display labels for evolved players."""
-    out = {name: list(BUILTIN) for name in {**SPORTS, **TEAM_SPORTS}}
-    labels = {}
-    for ck in sorted(RUNS.glob("*/ckpt_*.npz")):
-        meta = json.loads(ck.with_suffix(".json").read_text())
-        for sport in networks.meta_sports(meta):
-            if sport in out:
-                out[sport].append(f"{ck.parent.name}/{ck.stem}")
-    # evolution: the latest season's top 5 and recent champions (id = evo/<run>/<season>/<player id>)
-    for d, meta in runlib.evo_runs():
-        seasons = runlib.evo_seasons(d)
-        if not seasons:
-            continue
-        latest = runlib.evo_season(d, seasons[-1])
-        picks = [(seasons[-1], p) for p in latest["players"][:5]]
-        for s in reversed(seasons[-20:-1]):
-            c = runlib.evo_season(d, s)["players"][0]
-            picks.append((s, c))
-        for s, p in picks:
-            aid = f"evo/{d.name}/{s}/{p['id']}"
-            out[meta["sport"]].append(aid)
-            labels[aid] = f"{d.name} · season {s} #{p['rank']} {p['name']}"
-    return out, labels
+BUILTIN = ["scripted"]
 
 
 # how a style reads in words: (low end, high end) per trait; others read "low/high <trait>"
@@ -102,20 +75,37 @@ def style_words(names, style, k=3):
     return ", ".join(words) or "all-rounder"
 
 
+def parse_player(aid, sport):
+    """'evo/<run>/<season>/<id>' -> (run, season, id), checked against a style tournament of this sport."""
+    parts = aid.split("/")
+    if len(parts) != 4 or parts[0] != "evo" or not runlib.NAME_RE.match(parts[1]):
+        raise ValueError(f"unknown player {aid}")
+    cfg = json.loads((RUNS / parts[1] / "config.json").read_text())
+    if cfg.get("engine") != "style":
+        raise ValueError(f"{parts[1]} is an old neural-network tournament; its players can't be watched any more")
+    if cfg["sport"] != sport:
+        raise ValueError(f"{aid} plays a different sport")
+    return parts[1], int(parts[2]), int(parts[3])
+
+
+def player_label(aid):
+    """How a player is shown: 'Name · #3 in season 12' (the bot is the baseline bot)."""
+    if aid == "scripted":
+        return "Baseline bot"
+    _, run, season, pid = aid.split("/")
+    p = next((p for p in runlib.evo_season(RUNS / run, int(season))["players"] if p["id"] == int(pid)), None)
+    return f"{p['name']} · #{p['rank']} in season {season}" if p else f"player {pid}"
+
+
 class SportSim:
     """Jitted sim functions for one sport (compiled on first use)."""
 
     def __init__(self, sp):
         self.sp = sp
         self.step = jax.jit(partial(env.step, sp, collect_frames=True))
-        self.observe = jax.jit(partial(env.observe, sp))
-        self.observe_traits = jax.jit(partial(env.observe, sp, traits=True))
         self.start = jax.jit(lambda st, server, side: env._update_pred(sp, env.start_point(sp, st, server, side)))
         self.scripted = [jax.jit(partial(scripted.action, sp, i=i)) for i in (0, 1)]
         self.styled = [jax.jit(lambda st, key, style, i=i: scripted.action(sp, st, i, key, style)) for i in (0, 1)]
-        self.policy = jax.jit(lambda p, o, k: networks.sample_action(p, o, k))
-        self.evo = jax.jit(evolve.act)
-        self.rl = jax.jit(league.policy)
         self.predict = jax.jit(partial(env.predict_landing, sp))
 
 
@@ -199,32 +189,19 @@ class Session:
         self.agent_ids = agent_ids
         self.rng = np.random.default_rng()
         self.agents = [self._load(a) for a in agent_ids]
-        self.bodies = [a[4] for a in self.agents]
+        self.bodies = [a[2] for a in self.agents]
         self.styles = [style_words(scripted.STYLE, a[1]) if a[0] == "style" else None for a in self.agents]
+        self.names = [player_label(a) for a in agent_ids]
         self.clock = 0.0
         self._new_match()
 
     def _load(self, aid):
-        """(kind, params, extra inputs, sees its body, body)."""
-        if aid in BUILTIN:
-            # built-in players get a random human body
-            return (aid, None, None, False, traits.sample(self.rng, 1)[0].tolist())
-        if aid.startswith("evo/"):
-            _, run, season, pid = aid.split("/")
-            cfg = json.loads((RUNS / run / "config.json").read_text())
-            if cfg["sport"] != self.sp.name:
-                raise ValueError(f"{aid} plays a different sport")
-            body = evolve.load_body(RUNS / run, int(season), int(pid))[0].tolist()
-            if cfg.get("engine") == "style":
-                return ("style", evolve.load_player(RUNS / run, int(season), int(pid))["s"], None, False, body)
-            if cfg.get("engine") == "rl":
-                return ("rl", league.load_player(RUNS / run, int(season), int(pid)), None, True, body)
-            return ("evo", evolve.load_player(RUNS / run, int(season), int(pid)), None, cfg.get("traits", False), body)
-        params, meta = networks.load(RUNS / f"{aid}.npz")
-        sports = networks.meta_sports(meta)
-        if self.sp.name not in sports:
-            raise ValueError(f"{aid} was trained on {', '.join(sports)}")
-        return ("policy", params, networks.sport_features(sports, self.sp.name), False, traits.DEFAULT.tolist())
+        """(kind, style, body): the baseline bot (with a random human body) or a tournament player."""
+        if aid == "scripted":
+            return ("scripted", None, traits.sample(self.rng, 1)[0].tolist())
+        run, season, pid = parse_player(aid, self.sp.name)
+        body = evolve.load_body(RUNS / run, season, pid)[0].tolist()
+        return ("style", evolve.load_player(RUNS / run, season, pid)["s"], body)
 
     def _new_match(self):
         self.score = make_score(self.sp.name)
@@ -244,29 +221,14 @@ class Session:
         self.key, k = jax.random.split(self.key)
         over = int(self.st.phase) == env.OVER
         acts = []
-        obs = obs_t = None
-        for i, (kind, params, extra, sees_body, _) in enumerate(self.agents):
+        for i, (kind, style, _) in enumerate(self.agents):
             ki = jax.random.fold_in(k, i)
-            if over or kind == "idle":
+            if over:
                 a = jnp.zeros(env.ACT_DIM).at[3].set(-1.0)
             elif kind == "scripted":
                 a = self.sim.scripted[i](self.st, key=ki)
-            elif kind == "random":
-                a = scripted.random_action(ki)
-            elif kind == "style":
-                a = self.sim.styled[i](self.st, ki, params)
-            elif kind == "rl":
-                obs_t = self.sim.observe_traits(self.st) if obs_t is None else obs_t
-                a = self.sim.rl(params, obs_t[i])
-            elif kind == "evo" and sees_body:
-                obs_t = self.sim.observe_traits(self.st) if obs_t is None else obs_t
-                a = self.sim.evo(params, obs_t[i])
-            elif kind == "evo":
-                obs = self.sim.observe(self.st) if obs is None else obs
-                a = self.sim.evo(params, obs[i])
             else:
-                obs = self.sim.observe(self.st) if obs is None else obs
-                a = self.sim.policy(params, jnp.concatenate([obs[i], extra]), ki)
+                a = self.sim.styled[i](self.st, ki, style)
             acts.append(a)
         return jnp.stack(acts)
 
@@ -345,10 +307,7 @@ class TeamSim:
         self.scripted = [jax.jit(partial(team_scripted.team_action, sp, team=t)) for t in (0, 1)]
         self.styled = [jax.jit(lambda st, key, style, t=t: team_scripted.team_action(sp, st, t, key, style))
                        for t in (0, 1)]
-        self.observe = jax.jit(partial(team_env.observe, sp), static_argnames="traits")
         self.bodies = jax.jit(partial(team_env.with_bodies, sp))
-        # an evolved team: one genome drives every player of the team
-        self.evo = jax.jit(jax.vmap(evolve.act, in_axes=(None, 0)))
 
 
 _team_sims = {}
@@ -412,33 +371,22 @@ class TeamSession:
         self.sp = self.sim.sp
         self.key = jax.random.PRNGKey(seed)
         self.agent_ids = agent_ids
-        self.genomes = {}
-        self.styles = {}            # style-tournament team -> its style
-        self.traits = {}            # evolved team -> whether its tournament's players see bodies
-        # every player has a body: an evolved team's from its season file, the others sampled
+        self.team_style = {}            # tournament team -> its style
+        # every player has a body: a tournament team's from its season file, the others sampled
         # from the adult population with this match's seed (team 0's players first)
         rng = np.random.default_rng(seed)
         team_bodies = []
         for t, a in enumerate(agent_ids):
-            if a.startswith("evo/"):
-                _, run, season, pid = a.split("/")
-                cfg = json.loads((RUNS / run / "config.json").read_text())
-                if cfg["sport"] != sport:
-                    raise ValueError(f"{a} plays a different sport")
-                g = evolve.load_player(RUNS / run, int(season), int(pid))
-                if cfg.get("engine") == "style":
-                    self.styles[t] = g["s"]
-                else:
-                    self.genomes[t] = g
-                self.traits[t] = bool(cfg.get("traits", False))
-                team_bodies.append(evolve.load_body(RUNS / run, int(season), int(pid), self.sp.n))
-            elif a not in BUILTIN:
-                raise ValueError(f"unknown agent {a}")
-            else:
+            if a == "scripted":
                 team_bodies.append(traits.sample(rng, self.sp.n))
+            else:
+                run, season, pid = parse_player(a, sport)
+                self.team_style[t] = evolve.load_player(RUNS / run, season, pid)["s"]
+                team_bodies.append(evolve.load_body(RUNS / run, season, pid, self.sp.n))
         self.body = np.concatenate(team_bodies).astype(np.float32)
-        names = team_scripted.STYLES[self.sp.kind] if self.styles else ()
-        self.style_text = [style_words(names, self.styles[t]) if t in self.styles else None for t in (0, 1)]
+        names = team_scripted.STYLES[self.sp.kind] if self.team_style else ()
+        self.styles = [style_words(names, self.team_style[t]) if t in self.team_style else None for t in (0, 1)]
+        self.names = [player_label(a) for a in agent_ids]
         self.bodies = [_r(b) for b in self.body]
         self.clock = 0.0
         self._new_match()
@@ -468,14 +416,8 @@ class TeamSession:
             kt = jax.random.fold_in(k, t)
             if aid == "scripted" and int(self.st.phase) != team_env.OVER:
                 out.append(self.sim.scripted[t](self.st, key=kt))
-            elif aid == "random":
-                out.append(team_scripted.random_action(self.sp, kt))
-            elif t in self.styles and int(self.st.phase) != team_env.OVER:
-                out.append(self.sim.styled[t](self.st, kt, self.styles[t]))
-            elif t in self.genomes and int(self.st.phase) != team_env.OVER:
-                N = self.sp.n
-                obs = self.sim.observe(self.st, traits=self.traits[t])
-                out.append(self.sim.evo(self.genomes[t], obs[t * N:(t + 1) * N]))
+            elif t in self.team_style and int(self.st.phase) != team_env.OVER:
+                out.append(self.sim.styled[t](self.st, kt, self.team_style[t]))
             else:
                 out.append(team_scripted.idle_action(self.sp))
         return jnp.concatenate(out)
@@ -570,12 +512,9 @@ class TeamSession:
 async def handle(ws):
     session = None
     watcher = None
-    agents, labels = list_agents()
     await ws.send(json.dumps({
         "type": "hello",
         "sports": {k: v._asdict() for k, v in {**SPORTS, **TEAM_SPORTS}.items()},
-        "agents": agents,
-        "labels": labels,
         "frame_dt": env.DT * env.FRAME_EVERY,
     }))
     async for raw in ws:
@@ -587,17 +526,11 @@ async def handle(ws):
                 session = make(msg["sport"], msg["agents"], seed=int(msg.get("seed", 0)))
                 await ws.send(json.dumps({"type": "match", "sport": msg["sport"], "agents": msg["agents"],
                                           "score": session.score.display(),
-                                          "bodies": getattr(session, "bodies", None),
-                                          "styles": getattr(session, "styles", None) or getattr(session, "style_text", None)}))
+                                          "bodies": getattr(session, "bodies", None), "names": session.names,
+                                          "styles": session.styles}))
             elif kind == "pull" and session is not None:
                 frames, events = session.advance(int(msg.get("n", 60)))
                 await ws.send(json.dumps({"type": "frames", "frames": frames, "events": events}))
-            elif kind == "agents":
-                agents, labels = list_agents()
-                await ws.send(json.dumps({"type": "agents", "agents": agents, "labels": labels}))
-            elif kind == "runs":
-                await ws.send(json.dumps({"type": "runs", "runs": runlib.list_runs(),
-                                          "comparisons": runlib.list_comparisons()}))
             elif kind == "watch_runs":
                 # follow runs live: full list once, then new rows and status changes every 2 s
                 if watcher is None:
@@ -631,8 +564,7 @@ async def follow_runs(ws):
     while True:
         changes = await asyncio.to_thread(runlib.deltas, seen)
         if changes:
-            await ws.send(json.dumps({"type": "runs_delta", "runs": changes,
-                                      "comparisons": runlib.list_comparisons()}))
+            await ws.send(json.dumps({"type": "runs_delta", "runs": changes}))
         await asyncio.sleep(2.0)
 
 

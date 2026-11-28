@@ -6,8 +6,8 @@ import { buildHall, type HallDims } from './hall';
 import { C, KEEPER_COLORS, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
 import { Sound, soundsFor } from './sound';
-import { TrainPage, prettySport } from './train';
-import type { Ev, Frame, Run, Score, SportConsts } from './types';
+import { LabPage, PlayersPage, SeasonsPage, Store, playerId, prettySport } from './pages';
+import type { Ev, Frame, Score, SportConsts } from './types';
 
 // local dev: the sim server on <host>:8777 (or ?port=); served over https (e.g. tailscale serve):
 // the same origin at /ws; ?server=wss://... overrides both
@@ -105,11 +105,10 @@ resize();
 const pb = new Playback();
 let ws: WebSocket | null = null;
 let sports: Record<string, SportConsts> = {};
-let agents: Record<string, string[]> = {};
-let labels: Record<string, string> = {};
-let sport = 'table_tennis';
+let sport = 'badminton';
 let matchSport = '';                 // sport of the match currently loaded in the viewer
 let matchAgents = ['scripted', 'scripted'];
+let matchNames = ['Baseline bot', 'Baseline bot'];
 let initScore: Score | null = null;
 let matchActive = false;
 let matchStart = 0;
@@ -147,53 +146,116 @@ function connect() {
   };
 }
 
-// ---------------------------------------------------------------- pages: #/<sport>/watch and #/<sport>/train
+// ---------------------------------------------------------------- pages: #/<sport>/<live|players|seasons|lab>
+const PAGES = ['live', 'players', 'seasons', 'lab'] as const;
+type PageName = (typeof PAGES)[number];
+const PAGE_LABELS: Record<PageName, string> = { live: 'Live', players: 'Players', seasons: 'Seasons', lab: 'Lab' };
+const SPORT_ORDER = ['badminton', 'tennis', 'pickleball', 'table_tennis', 'soccer_3v3', 'volleyball', 'basketball'];
 function parseRoute() {
-  const m = location.hash.match(/^#\/([a-z0-9_]+)\/(watch|train)$/);
-  return { s: m?.[1] ?? sport, page: (m?.[2] ?? 'watch') as 'watch' | 'train' };
+  const m = location.hash.match(/^#\/([a-z0-9_]+)\/([a-z]+)$/);
+  const page = (PAGES as readonly string[]).includes(m?.[2] ?? '') ? (m![2] as PageName) : 'live';
+  return { s: m?.[1] ?? sport, page };
 }
-const trainMode = () => parseRoute().page === 'train';
-const go = (s: string, page: 'watch' | 'train') => (location.hash = `#/${s}/${page}`);
-let pendingAgents: string[] | null = null;     // agents chosen on the Train page for the next match
-const trainPage = new TrainPage($('trainPage'), (o) => send(o), (s, ids, l) => {
-  labels = { ...labels, ...l };
-  pendingAgents = [...ids];
+const liveMode = () => parseRoute().page === 'live';
+const go = (s: string, page: PageName) => (location.hash = `#/${s}/${page}`);
+
+const store = new Store((o) => send(o));
+// a page asked to watch two players: show them on Live
+const watch = (s: string, ids: [string, string], caption: string) => {
+  queued = { ids, caption };
   matchSport = '';                     // force a new match even if the sport is unchanged
-  go(s, 'watch');
+  go(s, 'live');
   route();
+};
+let queued: { ids: [string, string]; caption: string } | null = null;
+const pages = {
+  players: new PlayersPage($('playersPage'), store, watch),
+  seasons: new SeasonsPage($('seasonsPage'), store, watch),
+  lab: new LabPage($('labPage'), store, watch),
+};
+store.onChange(() => {
+  // the first results of a tournament: replace the bot-vs-bot placeholder on Live
+  if (liveMode() && matchAgents.every((a) => a === 'scripted') && store.current(sport)?.standings) {
+    matchSport = '';
+    route();
+  }
 });
+
+function fillNav() {
+  const order = SPORT_ORDER.filter((s) => s in sports).concat(Object.keys(sports).filter((s) => !SPORT_ORDER.includes(s)));
+  const page = parseRoute().page;
+  $('sports').innerHTML = order.map((s) => `<a href="#/${s}/${page}" class="${s === sport ? 'on' : ''}">${prettySport(s)}</a>`).join('');
+  $('tabs').innerHTML = PAGES.map((p) => `<a href="#/${sport}/${p}" class="${p === page ? 'on' : ''}">${PAGE_LABELS[p]}</a>`).join('');
+  $<HTMLAnchorElement>('muPick').href = `#/${sport}/players`;
+}
+
 function route() {
   const { s, page } = parseRoute();
   if (!Object.keys(sports).length) return;       // wait for the server's sport list
   if (!(s in sports)) return go(sport, page);
   if (s !== sport) {
     sport = s;
-    matchAgents = ['scripted', 'scripted'];
+    matchSport = '';
   }
-  const train = page === 'train';
-  document.body.classList.toggle('train-mode', train);
-  $<HTMLAnchorElement>('tabWatch').href = `#/${sport}/watch`;
-  $<HTMLAnchorElement>('tabTrain').href = `#/${sport}/train`;
-  $('tabWatch').classList.toggle('on', !train);
-  $('tabTrain').classList.toggle('on', train);
-  trainPage.setSport(sport);
-  if (pendingAgents) {
-    matchAgents = pendingAgents;
-    pendingAgents = null;
-  }
-  fillSelects();
-  if (train) send({ type: 'watch_runs' });       // the server ignores repeats
-  else if (matchSport !== sport) startMatch();   // compile/load a sport only when it is watched
+  document.body.dataset.page = page;
+  fillNav();
+  for (const [name, pg] of Object.entries(pages)) pg.show(sport, name === page);
+  if (page === 'live' && matchSport !== sport) startMatch();   // compile/load a sport only when it is watched
 }
 window.addEventListener('hashchange', route);
 
+// ---------------------------------------------------------------- matchups on Live
+interface Matchup { ids: [string, string]; caption: string }
+let matchupIdx = 0;
+/** interesting matches from the current tournament's latest season (bot vs bot until there is one) */
+function matchups(): Matchup[] {
+  const r = store.current(sport);
+  const st = r?.standings;
+  if (!r || !st || st.players.length < 2) return [{ ids: ['scripted', 'scripted'], caption: 'Baseline bot vs baseline bot · no tournament results yet' }];
+  const n = st.season;
+  const P = st.players;
+  const id = (p: { id: number }) => playerId(r.name, n, p);
+  const out: Matchup[] = [{ ids: [id(P[0]), id(P[1])], caption: `Season ${n} final: #1 vs #2` }];
+  // the two most different styles among the top 12
+  let best: [number, number, number] = [0, 1, -1];
+  for (let a = 0; a < P.length; a++)
+    for (let b = a + 1; b < P.length; b++) {
+      const sa = P[a].style ?? [];
+      const sb = P[b].style ?? [];
+      const d = sa.reduce((t, v, k) => t + (v - (sb[k] ?? 0.5)) ** 2, 0);
+      if (d > best[2]) best = [a, b, d];
+    }
+  out.push({ ids: [id(P[best[0]]), id(P[best[1]])], caption: `Clash of styles: #${P[best[0]].rank} vs #${P[best[1]].rank}` });
+  const rows = r.seasons ?? [];
+  const prev = rows.find((x) => x.season === n - 1)?.champion;
+  if (prev && prev.id !== P[0].id) out.push({ ids: [id(P[0]), `evo/${r.name}/${n - 1}/${prev.id}`], caption: `New champion vs last season's` });
+  out.push({ ids: [id(P[0]), 'scripted'], caption: `Season ${n} champion vs the baseline bot` });
+  const a = 2 + Math.floor(Math.random() * (P.length - 2));
+  out.push({ ids: [id(P[a]), id(P[0])], caption: `#${P[a].rank} challenges the champion` });
+  return out;
+}
+
 function startMatch() {
+  if (queued) {
+    matchAgents = queued.ids;
+    $('muCaption').textContent = queued.caption;
+    queued = null;
+  } else {
+    const list = matchups();
+    const m = list[matchupIdx % list.length];
+    matchAgents = m.ids;
+    $('muCaption').textContent = m.caption;
+  }
   matchSport = sport;
   pb.reset();
   matchActive = false;
   setLoading('Warming up the physics…', 'JAX compiles the simulator on first use (a few seconds)');
   send({ type: 'match', sport, agents: matchAgents });
 }
+$('muNext').onclick = () => {
+  matchupIdx++;
+  startMatch();
+};
 
 function onMessage(m: any) {
   switch (m.type) {
@@ -204,18 +266,13 @@ function onMessage(m: any) {
         v.table_z ??= 0;
         v.kitchen ??= 0;
       }
-      agents = m.agents;
-      labels = m.labels ?? {};
       matchSport = '';
+      send({ type: 'watch_runs' });      // tournaments, then live updates
       route();
-      break;
-    case 'agents':
-      agents = m.agents;
-      labels = { ...labels, ...(m.labels ?? {}) };
-      fillSelects();
       break;
     case 'match':
       initScore = m.score;
+      matchNames = m.names ?? matchNames;
       matchBodies = m.bodies ?? null;
       matchStyles = m.styles ?? null;
       build(sports[m.sport]);            // figures are sized to this match's players
@@ -227,18 +284,14 @@ function onMessage(m: any) {
       pb.add(m.frames as Frame[], m.events as Ev[]);
       setLoading(null);
       break;
-    case 'runs':
-      trainPage.setAll(m.runs as Run[]);
-      break;
     case 'runs_delta':
-      trainPage.applyDelta(m.runs);
+      store.applyDelta(m.runs);
       break;
     case 'season':
-      trainPage.showSeason(m.name, m.data);
+      store.gotSeason(m.name, m.data);
       break;
     case 'run_started':
       toast(`Started ${m.name}`);
-      trainPage.select(m.name);
       break;
     case 'run_deleted':
       toast(`Deleted ${m.name}`);
@@ -248,42 +301,13 @@ function onMessage(m: any) {
       break;
     case 'error':
       pb.pending = false;
+      setLoading(null);
       toast(m.message);
       break;
   }
 }
 
 // ---------------------------------------------------------------- UI controls
-function fillSelects() {
-  const sel = $<HTMLSelectElement>('sport');
-  sel.innerHTML = Object.keys(sports).map((s) => `<option value="${s}">${prettySport(s)}</option>`).join('');
-  sel.value = sport;
-  for (const i of [0, 1]) {
-    const a = $<HTMLSelectElement>(`agent${i}`);
-    const list = [...(agents[sport] ?? [])];
-    // an evolved player picked from the standings may not be in the short list
-    for (const x of matchAgents) if (x.startsWith('evo/') && !list.includes(x)) list.push(x);
-    a.innerHTML = list.map((x) => `<option value="${x}">${labels[x] ?? x}</option>`).join('');
-    if (!list.includes(matchAgents[i])) matchAgents[i] = list[0] ?? 'scripted';
-    a.value = matchAgents[i];
-  }
-  fillViews();                  // eyes entries carry the players' names
-}
-
-$<HTMLSelectElement>('sport').onchange = (e) => {
-  (e.target as HTMLSelectElement).blur();
-  go((e.target as HTMLSelectElement).value, parseRoute().page);
-};
-for (const i of [0, 1])
-  $<HTMLSelectElement>(`agent${i}`).onchange = (e) => {
-    matchAgents[i] = (e.target as HTMLSelectElement).value;
-    startMatch();
-  };
-$('newMatch').onclick = () => {
-  send({ type: 'agents' });
-  startMatch();
-};
-
 const playBtn = $('play');
 function setPlaying(p: boolean) {
   pb.playing = p;
@@ -307,7 +331,7 @@ speedBtns[3].classList.add('on');
 // View menu: the camera views, then every player's eyes (one entry per player)
 const viewSel = $<HTMLSelectElement>('view');
 function povLabel(t: number, j: number) {
-  const who = labels[matchAgents[t]]?.split(' · ')[1]?.replace(/^season \d+ #\d+ /, '');
+  const who = matchNames[t]?.split(' · ')[0];
   if (perTeam === 1) return `${PLAYER_NAMES[t]}${who ? ` (${who})` : ''}`;
   const role = sports[sport]?.keeper && j === 0 ? 'keeper' : `player ${j + 1}`;
   return `${PLAYER_NAMES[t]} ${role}`;
@@ -427,7 +451,7 @@ const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).
 function renderHoopsScore(sc: Score, clk: number | undefined, shot: number | undefined) {
   const sp = sports[builtSport];
   const rows = [0, 1]
-    .map((i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small></td><td class="pts">${sc.points[i]}</td></tr>`)
+    .map((i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${matchNames[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small></td><td class="pts">${sc.points[i]}</td></tr>`)
     .join('');
   const game = sc.ot ? 'overtime' : clk !== undefined ? mmss(Math.max(0, (sp.game_len ?? 600) - clk)) : '';
   const shotClock = shot !== undefined ? `<span class="shot-clock${shot < 4 ? ' low' : ''}">${Math.ceil(shot)}</span>` : '';
@@ -446,7 +470,7 @@ function renderTeamScore(T: number, sc: Score, clk: number | undefined) {
   const head = soccer ? '<tr><th></th><th>goals</th></tr>' : '<tr><th></th><th>sets</th><th>points</th></tr>';
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${matchNames[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small>${
         !soccer && server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${soccer ? '' : `<td class="num">${sc.sets?.[i] ?? 0}</td>`}<td class="pts">${sc.points[i]}</td></tr>`,
     )
@@ -466,7 +490,7 @@ function renderScore(T: number, clk?: number, shot?: number) {
   const head = `<tr><th></th>${tennis ? '<th>sets</th>' : ''}<th>games</th><th>${sc.tiebreak ? 'tiebreak' : 'points'}</th></tr>`;
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${matchNames[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small>${
         server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${tennis ? `<td class="num">${sc.sets?.[i] ?? 0}</td>` : ''}<td class="num">${sc.games[i]}</td><td class="pts">${sc.points[i]}</td></tr>`,
     )
@@ -587,7 +611,7 @@ function frame() {
   const dt = Math.min(clock.getDelta(), 0.1);
   elapsed += dt;
   // the match only plays while the Watch page is on screen: no playback, no simulation otherwise
-  const watching = !trainMode() && !document.hidden;
+  const watching = liveMode() && !document.hidden;
   if (watching) pb.advance(dt);
   if (watching && matchActive && pb.needMore()) {
     pb.pending = true;
@@ -685,7 +709,7 @@ function frame() {
     $('clock').textContent = `${Math.floor(secs / 60)}:${(secs % 60).toFixed(1).padStart(4, '0')}`;
   }
 
-  if (!trainMode()) renderer.render(scene, camera);     // nothing to draw behind the Train page
+  if (liveMode()) renderer.render(scene, camera);     // nothing to draw behind the other pages
   requestAnimationFrame(frame);
 }
 

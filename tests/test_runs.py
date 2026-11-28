@@ -8,7 +8,7 @@ from server import runs
 def make(tmp_path, name):
     d = tmp_path / name
     (d / "seasons").mkdir(parents=True)
-    (d / "config.json").write_text(json.dumps({"sport": "tennis", "kind": "evolution", "pop": 4}))
+    (d / "config.json").write_text(json.dumps({"sport": "tennis", "kind": "evolution", "engine": "style", "pop": 4}))
     (tmp_path / f"{name}.log").write_text("log")
     return d
 

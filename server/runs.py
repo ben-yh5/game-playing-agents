@@ -13,12 +13,11 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "runs"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 TRAINABLE = ("badminton", "tennis", "pickleball", "table_tennis", "soccer_3v3", "volleyball", "basketball")
-# tournament settings the dashboard may set: (low, high, type); "hidden" only when starting
+# tournament settings the site may set: (low, high, type)
 SETTINGS = {
     "pop": (4, 4096, int), "rounds": (1, 32, int), "points": (1, 99, int),
     "survive": (0.05, 0.95, float), "newcomers": (0.0, 0.9, float), "sigma": (0.0, 1.0, float),
     "sigma_spread": (0.0, 2.0, float), "crossover": (0.0, 1.0, float), "hof_size": (0, 50, int),
-    "hidden": (4, 256, int),
 }
 
 
@@ -123,11 +122,17 @@ def list_comparisons():
     return [json.loads(p.read_text()) for p in sorted(RUNS.glob("compare-*.json"))]
 
 
+def is_tournament(d: Path):
+    """A style tournament (the only kind the site shows; older network/RL runs stay on disk)."""
+    cfg = d / "config.json"
+    return cfg.exists() and json.loads(cfg.read_text()).get("engine") == "style"
+
+
 def deltas(seen: dict):
     """New rows and status changes since the last call; `seen` is per-connection state."""
     out = []
     for d in sorted(RUNS.glob("*/")):
-        if not (d / "config.json").exists():
+        if not is_tournament(d):
             continue
         s, rows = summary(d)
         prev = seen.get(d.name)
@@ -138,7 +143,7 @@ def deltas(seen: dict):
             new = rows[prev[0]:]
             out.append({**s, ("seasons" if s["kind"] == "evolution" else "metrics"): new})
         seen[d.name] = (len(rows), s["status"])
-    for name in [n for n in seen if not (RUNS / n / "config.json").exists()]:
+    for name in [n for n in seen if not is_tournament(RUNS / n)]:
         out.append({"name": name, "removed": True})
         del seen[name]
     return out
@@ -147,13 +152,11 @@ def deltas(seen: dict):
 # ---------------------------------------------------------------------------
 # starting and stopping
 
-def _settings(spec: dict, allow_hidden: bool):
+def _settings(spec: dict):
     out = []
     for k, (lo, hi, typ) in SETTINGS.items():
         if k not in spec or spec[k] in (None, ""):
             continue
-        if k == "hidden" and not allow_hidden:
-            raise ValueError("hidden can't change once a tournament has started")
         v = typ(spec[k])
         if not lo <= v <= hi:
             raise ValueError(f"{k} must be between {lo} and {hi}")
@@ -191,10 +194,7 @@ def start_run(spec: dict) -> str:
     sport = spec.get("sport")
     if sport not in TRAINABLE:
         raise ValueError(f"sport must be one of {', '.join(TRAINABLE)}")
-    engine = spec.get("engine", "net")
-    if engine not in ("net", "style"):
-        raise ValueError("engine must be net or style")
-    _launch(name, ["--name", name, "--sport", sport, "--engine", engine, *_seasons(spec), *_settings(spec, engine == "net")])
+    _launch(name, ["--name", name, "--sport", sport, "--engine", "style", *_seasons(spec), *_settings(spec)])
     return name
 
 
@@ -206,11 +206,7 @@ def continue_run(spec: dict) -> str:
         raise ValueError(f"no tournament called {name} with a finished season")
     if run_pids(name):
         raise ValueError(f"{name} is already running")
-    if json.loads((d / "config.json").read_text()).get("engine") == "rl":
-        # RL tournaments keep their training settings; only the number of seasons is asked
-        _launch(name, ["--name", name, *_seasons(spec)], "train.league")
-        return name
-    _launch(name, ["--name", name, *_seasons(spec), *_settings(spec, False)])
+    _launch(name, ["--name", name, *_seasons(spec), *_settings(spec)])
     return name
 
 

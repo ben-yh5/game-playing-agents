@@ -79,33 +79,6 @@ export type Ev =
   | { type: 'match_over'; t: number; winner: number }
   | { type: 'serve'; t: number; server: number; side: number; attempt: number; player?: number };
 
-export interface SportMetric {
-  points: number;
-  win_rate: number;
-  win_rate_scripted?: number | null;
-  hits_per_point: number;
-  point_len: number;
-  reasons: Record<string, number>;
-}
-
-export interface Metric {
-  per_sport?: Record<string, SportMetric>;
-  update: number;
-  steps: number;
-  wall: number;
-  sps: number;
-  points: number;
-  win_rate: number;
-  win_rate_scripted?: number | null;
-  hits_per_point: number;
-  point_len: number;
-  reasons: Record<string, number>;
-  entropy: number;
-  pi_loss: number;
-  vf_loss: number;
-  pool_size: number;
-}
-
 export interface EvoPlayer {
   id: number;
   name: string;
@@ -114,7 +87,9 @@ export interface EvoPlayer {
   diff: number;
   born: number;
   parents: number[];
+  lineage?: number;
   style?: number[];
+  body?: number[][];
 }
 
 export interface SeasonRow {
@@ -141,35 +116,20 @@ export interface SeasonRow {
   mean_fatigue?: number | null;
 }
 
+/** a style tournament, as the server summarizes it */
 export interface Run {
   name: string;
   sport: string;
   meta: Record<string, unknown>;
-  metrics: Metric[];
-  kind?: 'evolution' | 'ppo';
   seasons?: SeasonRow[];
   standings?: { season: number; players: EvoPlayer[] };
   status?: 'running' | 'finished' | 'stopped' | 'paused';
   segments?: { from: number; to: number; started: string; config: Record<string, unknown> }[];
   progress?: { done: number; total: number; wall: number; eta: number | null };
-  latest_ckpt?: string | null;
 }
 
-export interface Rate {
-  win: number;
-  ci95: number;
-  points: number;
-}
-
-export interface Comparison {
-  name: string;
-  created: string;
-  multi: string;
-  sports: Record<string, {
-    specialist: string;
-    head_to_head: Rate;
-    vs_scripted: { specialist: Rate; multi: Rate };
-    curves: { specialist: [number, number][]; multi: [number, number][] };
-    steps_to: Record<string, { specialist: number | null; multi: number | null }>;
-  }>;
+/** one season in full: its row plus every player and the champion's results vs past champions */
+export interface SeasonData extends SeasonRow {
+  players: EvoPlayer[];
+  vs_hof?: { season: number; id: number; win: number }[];
 }
