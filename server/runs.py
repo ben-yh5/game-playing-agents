@@ -172,7 +172,8 @@ def _launch(name: str, args: list):
     log = open(RUNS / f"{name}.log", "a")
     # several tournaments can share one GPU: don't let each grab most of its memory up front
     env = {**os.environ, "XLA_PYTHON_CLIENT_PREALLOCATE": "false"}
-    subprocess.Popen([*keep_awake, "uv", "run", "python", "-u", "-m", "train.evolve", *args], cwd=ROOT,
+    # the server's own interpreter (the project venv), so `uv` needn't be on the PATH
+    subprocess.Popen([*keep_awake, sys.executable, "-u", "-m", "train.evolve", *args], cwd=ROOT,
                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True, env=env)
 
 
