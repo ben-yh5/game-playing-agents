@@ -50,6 +50,8 @@ input[type='checkbox'] { accent-color: var(--ink); margin: 0 4px 0 0; }
 #score td.name small { color: var(--muted); }
 #score td.num { text-align: center; color: var(--muted); }
 #score td.pts { text-align: center; min-width: 34px; font-weight: 600; font-size: 15px; }
+.shot-clock { float: right; min-width: 22px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--ink); border: 1px solid currentColor; border-radius: 3px; padding: 0 3px; }
+.shot-clock.low { color: #c8312b; }
 .serve-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); margin-left: 6px; vertical-align: 1px; }
 .chip { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; vertical-align: 0; }
 .c0 { background: var(--p0); }
