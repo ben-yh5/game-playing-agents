@@ -187,7 +187,7 @@ def init_state(sp: Sport, key, server=0, side=1) -> State:
 # ---------------------------------------------------------------------------
 # shots
 
-def shot(sp: Sport, a, m, contact_z, reach_frac, move_frac, key, serve):
+def shot(sp: Sport, a, m, contact_z, reach_frac, move_frac, key, serve, noise=True):
     """Launch velocity and spin (world frame) for a player with mirror sign m."""
     f = lambda x: (jnp.clip(x, -1.0, 1.0) + 1.0) * 0.5
     hz = jnp.clip((contact_z - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
@@ -205,12 +205,13 @@ def shot(sp: Sport, a, m, contact_z, reach_frac, move_frac, key, serve):
     az = jnp.deg2rad(sp.az_max) * jnp.clip(a[6], -1.0, 1.0)
     spin = smin + (smax - smin) * f(a[7])
 
-    difficulty = reach_frac**2 + 0.5 * move_frac + 0.5 * sf**2
-    sig = jnp.deg2rad(sp.sigma0 + sp.sigma1 * difficulty)
-    n = jax.random.normal(key, (3,))
-    elev = elev + sig * n[0]
-    az = az + sig * n[1]
-    speed = speed * (1.0 + 0.03 * (1.0 + difficulty) * n[2])
+    if noise:
+        difficulty = reach_frac**2 + 0.5 * move_frac + 0.5 * sf**2
+        sig = jnp.deg2rad(sp.sigma0 + sp.sigma1 * difficulty)
+        n = jax.random.normal(key, (3,))
+        elev = elev + 0.6 * sig * n[0]       # vertical racket-face error is smaller
+        az = az + sig * n[1]
+        speed = speed * (1.0 + 0.03 * (1.0 + difficulty) * n[2])
 
     d = jnp.array([jnp.cos(elev) * jnp.cos(az), jnp.cos(elev) * jnp.sin(az), jnp.sin(elev)])
     vel = speed * d * jnp.array([m, m, 1.0])
