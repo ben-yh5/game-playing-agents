@@ -1,6 +1,6 @@
 // Court only: a plain floor, court surface + lines, and the net. No hall decorations.
 import * as THREE from 'three';
-import { C, noOutline, shadows, toon, v3 } from './look';
+import { C, matte, shadows, v3 } from './look';
 import type { SportConsts } from './types';
 
 export interface HallDims {
@@ -14,7 +14,7 @@ function netTexture() {
   c.width = c.height = 32;
   const g = c.getContext('2d')!;
   g.clearRect(0, 0, 32, 32);
-  g.strokeStyle = 'rgba(58, 49, 40, 0.9)';
+  g.strokeStyle = 'rgba(31, 35, 40, 0.85)';
   g.lineWidth = 3;
   g.strokeRect(0, 0, 32, 32);
   const t = new THREE.CanvasTexture(c);
@@ -24,7 +24,8 @@ function netTexture() {
 }
 
 function flat(color: string, offset: number) {
-  const m = toon(color).clone();
+  const m = matte(color).clone();
+  m.roughness = 1;
   m.polygonOffset = true;
   m.polygonOffsetFactor = -offset;
   m.polygonOffsetUnits = -offset * 4;
@@ -41,7 +42,7 @@ function rect(g: THREE.Group, x0: number, x1: number, y0: number, y1: number, z:
 }
 
 function box(w: number, h: number, d: number, color: string, at: THREE.Vector3) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), toon(color));
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), matte(color));
   m.position.copy(at);
   shadows(m);
   return m;
@@ -104,27 +105,26 @@ function net(g: THREE.Group, s: SportConsts) {
     geo,
     new THREE.MeshBasicMaterial({ map: netTexture(), transparent: true, side: THREE.DoubleSide, depthWrite: false }),
   );
-  noOutline(mesh);
   g.add(mesh);
 
   const curve = (f: (y: number) => number) =>
     new THREE.CatmullRomCurve3(Array.from({ length: 25 }, (_, i) => v3(0, -span + (2 * span * i) / 24, f(-span + (2 * span * i) / 24))));
-  const tape = new THREE.Mesh(new THREE.TubeGeometry(curve((y) => top(y) - 0.02), 64, tennis ? 0.03 : 0.022, 6), toon(C.tape));
+  const tape = new THREE.Mesh(new THREE.TubeGeometry(curve((y) => top(y) - 0.02), 64, tennis ? 0.03 : 0.022, 6), matte(C.tape));
   shadows(tape);
   g.add(tape);
   if (!tennis) {
-    const cord = new THREE.Mesh(new THREE.TubeGeometry(curve(bottom), 64, 0.008, 4), toon(C.ink));
+    const cord = new THREE.Mesh(new THREE.TubeGeometry(curve(bottom), 64, 0.008, 4), matte(C.ink));
     g.add(cord);
   } else {
     g.add(box(0.05, s.net_center, 0.02, C.tape, v3(0, 0, s.net_center / 2)));   // centre strap
   }
   for (const sgn of [-1, 1]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, postH + 0.03, 10), toon(C.post));
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, postH + 0.03, 10), matte(C.post));
     v3(0, sgn * (span + 0.05), (postH + 0.03) / 2, post.position);
     shadows(post);
     g.add(post);
     if (tennis) {
-      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.07, 8), toon(C.tape));
+      const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.07, 8), matte(C.tape));
       v3(0, sgn * s.post_y, 0.535, stick.position);
       g.add(stick);
     }
@@ -134,18 +134,18 @@ function net(g: THREE.Group, s: SportConsts) {
 export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims } {
   const tennis = s.name === 'tennis';
   const g = new THREE.Group();
-  const hx = tennis ? 19 : 10;
+  const hx = tennis ? 19 : 10;     // area the shadow camera covers
   const hy = tennis ? 13.5 : 8;
 
-  // plain floor to catch shadows
-  rect(g, -hx, hx, -hy, hy, 0, flat(C.floor, 0));
+  // a wide plain floor that fades into the fog
+  rect(g, -150, 150, -150, 150, 0, flat(C.floor, 0));
 
   // court surface
   if (tennis) {
     rect(g, -(s.half + 6.4), s.half + 6.4, -(5.485 + 3.66), 5.485 + 3.66, 0.001, flat(C.tennisOut, 1));
     rect(g, -s.half, s.half, -5.485, 5.485, 0.002, flat(C.tennisIn, 1.5));
   } else {
-    rect(g, -(s.half + 0.7), s.half + 0.7, -3.6, 3.6, 0.002, flat(C.mat, 1));
+    rect(g, -(s.half + 0.7), s.half + 0.7, -3.6, 3.6, 0.002, flat(C.badminton, 1));
   }
   courtLines(g, s);
   net(g, s);

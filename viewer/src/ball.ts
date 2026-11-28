@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { C, noOutline, shadows, toon } from './look';
+import { C, matte, shadows } from './look';
 
 const UP = new THREE.Vector3(0, 1, 0);
 const TRAIL_N = 36;
@@ -22,26 +22,25 @@ export class BallView {
   showTrail = true;
 
   constructor() {
-    this.tennis = new THREE.Mesh(new THREE.SphereGeometry(0.0335, 16, 12), toon(C.ball));
+    this.tennis = new THREE.Mesh(new THREE.SphereGeometry(0.0335, 16, 12), matte(C.ball));
     shadows(this.tennis, true, false);
 
-    const cork = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), toon(C.cork));
-    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.013, 0.07, 14, 1, true), toon(C.shuttle));
+    const cork = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), matte(C.cork));
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.013, 0.07, 14, 1, true), matte(C.shuttle));
     skirt.position.y = 0.035;
     (skirt.material as THREE.Material).side = THREE.DoubleSide;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.003, 4, 16), toon(C.ink));
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.003, 4, 16), matte(C.ink));
     rim.rotation.x = Math.PI / 2;
     rim.position.y = 0.07;
     this.shuttle.add(cork, skirt, rim);
     shadows(this.shuttle, true, false);
 
-    this.trailMat = new LineMaterial({ color: C.ink, linewidth: 2.2, transparent: true, opacity: 0.45, depthWrite: false });
+    this.trailMat = new LineMaterial({ color: C.ink, linewidth: 1.6, transparent: true, opacity: 0.35, depthWrite: false });
     this.trailGeo.setPositions(new Array(TRAIL_N * 3).fill(0));
     this.trail = new Line2(this.trailGeo, this.trailMat);
     this.trail.frustumCulled = false;
-    noOutline(this.trail);
 
-    const ringMat = new THREE.MeshBasicMaterial({ color: C.ink, transparent: true, opacity: 0.55, depthWrite: false });
+    const ringMat = new THREE.MeshBasicMaterial({ color: C.ink, transparent: true, opacity: 0.4, depthWrite: false });
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.25, 32), ringMat);
     ring.rotation.x = -Math.PI / 2;
     const cross1 = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.03), ringMat);
@@ -49,7 +48,6 @@ export class BallView {
     const cross2 = cross1.clone();
     cross2.rotation.z = Math.PI / 2;
     this.marker.add(ring, cross1, cross2);
-    noOutline(this.marker);
 
     for (let i = 0; i < 14; i++) {
       const m = new THREE.Mesh(
@@ -59,7 +57,6 @@ export class BallView {
       m.rotation.x = -Math.PI / 2;
       m.scale.set(1.6, 1, 1);
       m.visible = false;
-      noOutline(m);
       this.marks.push(m);
       this.group.add(m);
     }
@@ -113,7 +110,7 @@ export class BallView {
       if (!k) return;
       m.position.set(k.pos.x, 0.008 + i * 0.0004, k.pos.z);
       const mat = m.material as THREE.MeshBasicMaterial;
-      mat.color.set(k.inside ? '#fffdf2' : '#e0634f');
+      mat.color.set(k.inside ? '#ffffff' : '#e4572e');
       mat.opacity = 0.85 * Math.max(0, 1 - k.age / 3);
     });
   }

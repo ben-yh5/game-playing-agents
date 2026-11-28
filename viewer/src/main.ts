@@ -2,9 +2,8 @@ import * as THREE from 'three';
 import { BallView } from './ball';
 import { MODES, Rig } from './camera';
 import { renderRuns } from './dashboard';
-import { Figure, type SwingState, type SwingType } from './figure';
+import { Figure, type HitCue } from './figure';
 import { buildHall, type HallDims } from './hall';
-import { InkPass } from './ink';
 import { C, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
 import type { Ev, Frame, Run, Score, SportConsts } from './types';
@@ -15,25 +14,25 @@ const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getEleme
 
 // ---------------------------------------------------------------- scene
 const canvas = $<HTMLCanvasElement>('scene');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-const ink = new InkPass(renderer);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(C.paper);
+scene.background = new THREE.Color(C.bg);
+scene.fog = new THREE.Fog(C.bg, 45, 130);
 const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 400);
-camera.layers.enable(1);
 
-scene.add(new THREE.HemisphereLight('#fff6e4', '#c9b08a', 1.6));
-const sun = new THREE.DirectionalLight('#fff0d4', 2.2);
-sun.position.set(-14, 26, 18);
+scene.add(new THREE.HemisphereLight('#ffffff', '#cfd4da', 1.9));
+const sun = new THREE.DirectionalLight('#ffffff', 2.0);
+sun.position.set(-10, 28, 14);
 sun.castShadow = true;
 sun.shadow.mapSize.set(4096, 4096);
 sun.shadow.bias = -0.0004;
 sun.shadow.normalBias = 0.02;
-sun.shadow.radius = 4;
+sun.shadow.radius = 6;
 scene.add(sun, sun.target);
 
 const ball = new BallView();
@@ -52,7 +51,7 @@ function build(s: SportConsts) {
   hall = h.group;
   dims = h.dims;
   scene.add(hall);
-  figures = [new Figure(C.p0, C.p0b, s.name), new Figure(C.p1, C.p1b, s.name)];
+  figures = [new Figure(C.p0, s.name), new Figure(C.p1, s.name)];
   for (const f of figures) scene.add(f.root);
   const sc = sun.shadow.camera;
   sc.left = -dims.hx - 2;
@@ -72,7 +71,6 @@ function resize() {
   renderer.setSize(w, h, false);
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
-  ink.setSize(w, h);
   ball.setResolution(w, h);
 }
 window.addEventListener('resize', resize);
@@ -254,8 +252,8 @@ window.addEventListener('keydown', (e) => {
 
 // ---------------------------------------------------------------- per-frame view logic
 const REASON_TEXT: Record<string, string> = {
-  winner: 'Winner!',
-  out: 'Out!',
+  winner: 'Winner',
+  out: 'Out',
   net: 'Into the net',
   double_fault: 'Double fault',
   timeout: 'Rally timed out',
@@ -273,7 +271,7 @@ function renderScore(T: number) {
   const head = `<tr><th></th>${tennis ? '<th>sets</th>' : ''}<th>games</th><th>${sc.tiebreak ? 'tiebreak' : 'points'}</th></tr>`;
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>· ${matchAgents[i]}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${matchAgents[i]}</small>${
         server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${tennis ? `<td class="num">${sc.sets?.[i] ?? 0}</td>` : ''}<td class="num">${sc.games[i]}</td><td class="pts">${sc.points[i]}</td></tr>`,
     )
@@ -289,7 +287,7 @@ function renderBanner(T: number) {
   const pt = pb.between(T - 2.6, T).filter((e) => e.type === 'point').pop();
   const fl = pb.between(T - 1.4, T).filter((e) => e.type === 'fault' || e.type === 'let').pop();
   if (over && over.type === 'match_over') {
-    html = `<div class="b" style="border-color:${PLAYER_COLORS[over.winner]}">${PLAYER_NAMES[over.winner]} wins the match!<small>next match starting…</small></div>`;
+    html = `<div class="b">${PLAYER_NAMES[over.winner]} wins the match<small>next match starting</small></div>`;
   } else if (pt && pt.type === 'point') {
     const who = pt.winner === 2 ? 'no point' : `point ${PLAYER_NAMES[pt.winner]}`;
     html = `<div class="b">${REASON_TEXT[pt.reason] ?? pt.reason}<small>${who}</small></div>`;
@@ -314,7 +312,7 @@ function renderLabels(T: number, playerPos: THREE.Vector3[]) {
     if (!el) {
       el = document.createElement('div');
       el.className = 'label';
-      el.style.borderColor = PLAYER_COLORS[e.player];
+      el.style.borderLeftColor = PLAYER_COLORS[e.player];
       el.innerHTML = `${e.kind}<small>${Math.round(e.speed * 3.6)} km/h</small>`;
       $('labels').appendChild(el);
       labelEls.set(id, el);
@@ -326,7 +324,7 @@ function renderLabels(T: number, playerPos: THREE.Vector3[]) {
     const visible = p.z < 1;
     const x = ((p.x + 1) / 2) * w;
     const y = ((1 - p.y) / 2) * h - age * 30;
-    const pop = age < 0.15 ? 0.6 + (age / 0.15) * 0.5 : 1.1 - Math.min(0.1, (age - 0.15) * 0.5);
+    const pop = age < 0.12 ? 0.9 + (age / 0.12) * 0.1 : 1;
     el.style.opacity = visible ? String(Math.max(0, Math.min(1, (1.3 - age) / 0.4))) : '0';
     el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%) scale(${pop})`;
   }
@@ -337,41 +335,20 @@ function renderLabels(T: number, playerPos: THREE.Vector3[]) {
     }
 }
 
-function swingType(e: Extract<Ev, { type: 'hit' }>, i: number): SwingType {
-  if (e.serve) return sport === 'tennis' ? 'overhead' : 'under';
-  const s = pb.sample(e.t);
-  const p = s ? s.p[i] : [0, 0, 0];
-  const rel = e.pos[2] - p[2];
-  if (rel > 1.85) return 'overhead';
-  if (sport === 'badminton' && rel < 0.95) return 'under';
-  const m = i === 0 ? 1 : -1;
-  return -(e.pos[1] - p[1]) * m >= 0 ? 'forehand' : 'backhand';
-}
-
-const swingCache = new Map<number, SwingType>();
-function swingFor(i: number, T: number): SwingState | null {
-  const next = pb.firstAfter('hit', T, (e) => e.player === i && e.t - T < 0.4);
-  const typeOf = (e: Extract<Ev, { type: 'hit' }>) => {
-    const k = Math.round(e.t * 1000) * 2 + i;
-    let t = swingCache.get(k);
-    if (!t) {
-      t = swingType(e, i);
-      swingCache.set(k, t);
-    }
-    return t;
-  };
-  if (next && next.t - T < 0.35) return { type: typeOf(next), stage: 'back', p: 1 - (next.t - T) / 0.35 };
+/** The swing a player is in (or about to start): the nearer of its next and last hit. */
+function cueFor(i: number, T: number): HitCue | null {
+  const next = pb.firstAfter('hit', T, (e) => e.player === i && e.t - T < 0.6);
   let prev: Extract<Ev, { type: 'hit' }> | null = null;
   for (let k = pb.events.length - 1; k >= 0; k--) {
     const e = pb.events[k];
+    if (e.t < T - 0.8) break;
     if (e.t <= T && e.type === 'hit' && e.player === i) {
       prev = e;
       break;
     }
-    if (e.t < T - 1) break;
   }
-  if (prev && T - prev.t < 0.6) return { type: typeOf(prev), stage: 'follow', p: (T - prev.t) / 0.6 };
-  return null;
+  const e = next && (!prev || next.t - T < T - prev.t) ? next : prev;
+  return e ? { dt: e.t - T, pos: v3(e.pos[0], e.pos[1], e.pos[2]), serve: e.serve } : null;
 }
 
 const tmpBall = new THREE.Vector3();
@@ -401,12 +378,8 @@ function frame() {
     }
     for (const i of [0, 1]) {
       const p = s.p[i];
-      const opp = playerPos[1 - i];
-      const rally = s.ph === 1 || s.ph === 2;
-      const look = rally ? tmpBall.clone() : opp.clone();
-      // don't spin round to watch a ball that has already gone past
-      if (rally && (tmpBall.x - playerPos[i].x) * (i === 0 ? 1 : -1) < -0.5) look.copy(opp);
-      figures[i].update(dt, playerPos[i], new THREE.Vector2(p[3], p[4]), look, swingFor(i, T));
+      const vel = v3(p[3], p[4], 0);
+      figures[i].update(dt, playerPos[i], vel, playerPos[1 - i], cueFor(i, T), builtSport);
     }
 
     // trail since the last serve
@@ -447,7 +420,7 @@ function frame() {
     $('clock').textContent = `${Math.floor(secs / 60)}:${(secs % 60).toFixed(1).padStart(4, '0')}`;
   }
 
-  ink.render(scene, camera);
+  renderer.render(scene, camera);
   requestAnimationFrame(frame);
 }
 

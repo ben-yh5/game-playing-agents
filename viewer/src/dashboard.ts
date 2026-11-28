@@ -1,4 +1,4 @@
-// Training dashboard: small hand-styled line charts from runs/<name>/metrics.jsonl.
+// Training dashboard: small line charts from runs/<name>/metrics.jsonl.
 import { C } from './look';
 import type { Metric, Run } from './types';
 
@@ -10,12 +10,13 @@ interface Series {
 }
 
 const REASON_COLORS: Record<string, string> = {
-  winner: '#5a9b6f',
-  out: '#e0634f',
-  net: '#6b8fc7',
-  double_fault: '#c78ad6',
-  timeout: '#a89a86',
+  winner: '#2f9e6e',
+  out: '#e4572e',
+  net: '#2a7fb8',
+  double_fault: '#9b6ad6',
+  timeout: '#9ca3af',
 };
+const FONT = '10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
 
 function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: number; ref?: number } = {}) {
   const wrap = document.createElement('div');
@@ -45,7 +46,7 @@ function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: nu
     if (!all.length) {
       g.fillStyle = C.ink;
       g.globalAlpha = 0.5;
-      g.font = '13px "Patrick Hand", sans-serif';
+      g.font = FONT;
       g.fillText('no data yet', 8, H / 2);
       return;
     }
@@ -66,7 +67,7 @@ function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: nu
     const X = (x: number) => L + ((x - x0) / (x1 - x0)) * (W - L - R);
     const Y = (y: number) => T + (1 - (y - y0) / (y1 - y0)) * (H - T - B);
     g.strokeStyle = C.ink;
-    g.globalAlpha = 0.35;
+    g.globalAlpha = 0.15;
     g.lineWidth = 1;
     g.beginPath();
     g.moveTo(L, T);
@@ -81,9 +82,9 @@ function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: nu
       g.stroke();
       g.setLineDash([]);
     }
-    g.globalAlpha = 0.8;
+    g.globalAlpha = 0.5;
     g.fillStyle = C.ink;
-    g.font = '11px "Patrick Hand", sans-serif';
+    g.font = FONT;
     const fmt = (v: number) => (Math.abs(v) >= 1000 ? `${(v / 1000).toFixed(0)}k` : Math.abs(v) >= 10 ? v.toFixed(0) : v.toFixed(2));
     g.fillText(fmt(y1), 2, T + 8);
     g.fillText(fmt(y0), 2, H - B);
@@ -94,7 +95,7 @@ function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: nu
     for (const s of series) {
       g.strokeStyle = s.color;
       g.fillStyle = s.color;
-      g.lineWidth = 2;
+      g.lineWidth = 1.5;
       g.lineJoin = 'round';
       if (s.dots) {
         for (const [x, y] of s.pts) {
@@ -147,24 +148,24 @@ export function renderRuns(el: HTMLElement, runs: Run[]) {
       chart(
         'Win rate',
         [
-          { name: 'vs pool', color: '#ef8f6a', pts: pts(ms, (m) => m.win_rate) },
-          { name: 'vs scripted', color: '#6ba8cd', pts: pts(ms, (m) => m.win_rate_scripted), dots: true },
+          { name: 'vs pool', color: '#e4572e', pts: pts(ms, (m) => m.win_rate) },
+          { name: 'vs scripted', color: '#2a7fb8', pts: pts(ms, (m) => m.win_rate_scripted), dots: true },
         ],
         { yMin: 0, yMax: 1, ref: 0.5 },
       ),
-      chart('Rally length (hits / point)', [{ name: 'hits', color: '#5a9b6f', pts: pts(ms, (m) => m.hits_per_point) }], { yMin: 0 }),
-      chart('Point length (s)', [{ name: 'seconds', color: '#b58a5a', pts: pts(ms, (m) => m.point_len) }], { yMin: 0 }),
+      chart('Rally length (hits / point)', [{ name: 'hits', color: '#2f9e6e', pts: pts(ms, (m) => m.hits_per_point) }], { yMin: 0 }),
+      chart('Point length (s)', [{ name: 'seconds', color: '#1f2328', pts: pts(ms, (m) => m.point_len) }], { yMin: 0 }),
       chart(
         'How points end',
         Object.keys(REASON_COLORS).map((r) => ({ name: r.replace('_', ' '), color: REASON_COLORS[r], pts: pts(ms, (m) => m.reasons?.[r]) })),
         { yMin: 0, yMax: 1 },
       ),
-      chart('Policy entropy', [{ name: 'entropy', color: '#8a7bb8', pts: pts(ms, (m) => m.entropy) }]),
+      chart('Policy entropy', [{ name: 'entropy', color: '#1f2328', pts: pts(ms, (m) => m.entropy) }]),
       chart(
         'Losses',
         [
-          { name: 'policy', color: '#ef8f6a', pts: pts(ms, (m) => m.pi_loss) },
-          { name: 'value', color: '#6ba8cd', pts: pts(ms, (m) => m.vf_loss) },
+          { name: 'policy', color: '#e4572e', pts: pts(ms, (m) => m.pi_loss) },
+          { name: 'value', color: '#2a7fb8', pts: pts(ms, (m) => m.vf_loss) },
         ],
       ),
     );

@@ -7,7 +7,7 @@ export type Mode = 'broadcast' | 'umpire' | 'behind0' | 'behind1' | 'follow' | '
 export const MODES: { mode: Mode; key: string; label: string }[] = [
   { mode: 'broadcast', key: '1', label: 'Broadcast' },
   { mode: 'umpire', key: '2', label: 'Umpire' },
-  { mode: 'behind0', key: '3', label: 'Behind Coral' },
+  { mode: 'behind0', key: '3', label: 'Behind Red' },
   { mode: 'behind1', key: '4', label: 'Behind Blue' },
   { mode: 'follow', key: '5', label: 'Follow ball' },
   { mode: 'orbit', key: '6', label: 'Orbit' },

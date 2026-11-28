@@ -1,57 +1,39 @@
-// Palette and materials for the hand-drawn diorama look.
+// Palette and materials: a quiet matte "studio" look.
 import * as THREE from 'three';
 
 export const C = {
-  paper: '#f4ecd8',
-  ink: '#3a3128',
-  floor: '#ece3cd',
-  mat: '#a9d4a1',
-  tennisIn: '#9fc3e2',
-  tennisOut: '#aed4a6',
-  line: '#fffaf0',
-  post: '#5a836d',
-  tape: '#fffdf5',
-  netMesh: '#3a3128',
-  p0: '#ef8f6a',
-  p0b: '#7c5b7e',
-  p1: '#6ba8cd',
-  p1b: '#43607a',
-  skin: '#f6dcbc',
-  shoe: '#4a4038',
-  racket: '#4a4038',
-  strings: '#fffaf0',
-  ball: '#dcea67',
-  shuttle: '#fffdf7',
-  cork: '#f0cf9c',
+  bg: '#eceef0',
+  floor: '#e6e8eb',
+  ink: '#1f2328',
+  badminton: '#3f7d64',
+  tennisIn: '#3e6e95',
+  tennisOut: '#4f7f6a',
+  line: '#f7f7f5',
+  post: '#2b2f33',
+  tape: '#f7f7f5',
+  p0: '#e4572e',
+  p1: '#2a7fb8',
+  skin: '#e3ddd5',
+  shorts: '#3a3f45',
+  shoe: '#2b2f33',
+  racket: '#2b2f33',
+  strings: '#f2f2ef',
+  ball: '#d7e84a',
+  shuttle: '#fafaf8',
+  cork: '#d9b98c',
 };
 
 export const PLAYER_COLORS = [C.p0, C.p1];
-export const PLAYER_NAMES = ['Coral', 'Blue'];
+export const PLAYER_NAMES = ['Red', 'Blue'];
 
-let grad: THREE.DataTexture | null = null;
-function gradientMap() {
-  if (!grad) {
-    const d = new Uint8Array([150, 150, 150, 255, 212, 212, 212, 255, 255, 255, 255, 255]);
-    grad = new THREE.DataTexture(d, 3, 1, THREE.RGBAFormat);
-    grad.minFilter = grad.magFilter = THREE.NearestFilter;
-    grad.needsUpdate = true;
-  }
-  return grad;
-}
-
-const cache = new Map<string, THREE.MeshToonMaterial>();
-export function toon(color: string): THREE.MeshToonMaterial {
+const cache = new Map<string, THREE.MeshStandardMaterial>();
+export function matte(color: string): THREE.MeshStandardMaterial {
   let m = cache.get(color);
   if (!m) {
-    m = new THREE.MeshToonMaterial({ color, gradientMap: gradientMap() });
+    m = new THREE.MeshStandardMaterial({ color, roughness: 0.9, metalness: 0 });
     cache.set(color, m);
   }
   return m;
-}
-
-/** Objects on layer 1 are drawn but get no ink outline. */
-export function noOutline(o: THREE.Object3D) {
-  o.traverse((c) => c.layers.set(1));
 }
 
 /** sim (x, y, z) z-up -> three (x, z, -y) y-up */
