@@ -7,7 +7,7 @@ Action (8 floats in [-1, 1], in the player's own frame):
   0,1  desired velocity (unit disk -> max speed)
   2    jump if > 0.5 (badminton)
   3    swing if > 0 (hits when the ball is in reach and it is your turn)
-  4    shot speed      5 elevation      6 azimuth      7 spin (tennis)
+  4    shot speed      5 elevation      6 azimuth      7 spin (tennis, pickleball, table tennis)
 """
 from typing import NamedTuple
 
@@ -31,8 +31,8 @@ PRED_STEPS = 180
 # phases
 SERVE, RALLY, OVER, PAUSE = 0, 1, 2, 3
 # reasons a point ended
-R_NONE, R_WINNER, R_OUT, R_NET, R_DOUBLE_FAULT, R_TIMEOUT, R_KITCHEN = 0, 1, 2, 3, 4, 5, 6
-REASONS = ["none", "winner", "out", "net", "double_fault", "timeout", "kitchen"]
+R_NONE, R_WINNER, R_OUT, R_NET, R_DOUBLE_FAULT, R_TIMEOUT, R_KITCHEN, R_VOLLEY = 0, 1, 2, 3, 4, 5, 6, 7
+REASONS = ["none", "winner", "out", "net", "double_fault", "timeout", "kitchen", "volley"]
 
 M = jnp.array([1.0, -1.0])   # player i's mirror sign
 
@@ -114,11 +114,10 @@ def floor_bounce(sp: Sport, vel, spin):
     return new_vel, new_spin
 
 
-def predict_landing(sp: Sport, pos, vel, spin):
-    """Coarse forward sim to the next floor contact, ignoring net and players.
+def fly_to_contact(sp: Sport, pos, vel, spin):
+    """Coarse forward sim to the next floor (or table) contact, ignoring net and players.
 
-    Returns (x, y, t_land, z_margin_at_net) where z_margin is ball height minus
-    net height when it first crosses x=0 (large if it never does)."""
+    Returns (pos, vel) just before the contact, (x, y, t_land) and the net margin."""
     def body(_, c):
         p, v, done, land, t, zm = c
         a = ball_accel(sp, v, spin)
@@ -131,7 +130,11 @@ def predict_landing(sp: Sport, pos, vel, spin):
         zc = p[2] + f * (p_n[2] - p[2])
         yc = p[1] + f * (p_n[1] - p[1])
         zm = jnp.where(crossed & ~done, zc - net_height(sp, yc), zm)
-        hit_floor = (p_n[2] <= sp.ball_r) & ~done
+        hit_floor = p_n[2] <= sp.ball_r
+        if sp.table_z > 0:
+            over = (jnp.abs(p_n[0]) <= sp.half) & (jnp.abs(p_n[1]) <= sp.hw)
+            hit_floor = hit_floor | (over & (p_n[2] <= sp.table_z + sp.ball_r) & (p[2] >= sp.table_z))
+        hit_floor = hit_floor & ~done
         land = jnp.where(hit_floor, jnp.array([p_n[0], p_n[1], t + PRED_DT]), land)
         done = done | hit_floor
         p = jnp.where(done, p, p_n)
@@ -140,7 +143,16 @@ def predict_landing(sp: Sport, pos, vel, spin):
 
     init = (pos, vel, jnp.array(False), jnp.array([pos[0], pos[1], PRED_STEPS * PRED_DT]),
             jnp.array(0.0), jnp.array(99.0))
-    _, _, _, land, _, zm = jax.lax.fori_loop(0, PRED_STEPS, body, init)
+    p, v, _, land, _, zm = jax.lax.fori_loop(0, PRED_STEPS, body, init)
+    return p, v, land, zm
+
+
+def predict_landing(sp: Sport, pos, vel, spin):
+    """Where the ball next touches the floor (or table).
+
+    Returns (x, y, t_land, z_margin_at_net) where z_margin is ball height minus
+    net height when it first crosses x=0 (large if it never does)."""
+    _, _, land, zm = fly_to_contact(sp, pos, vel, spin)
     return land[0], land[1], land[2], zm
 
 
@@ -240,7 +252,7 @@ def substep(sp: Sport, st: State, act, key):
     p_vel = jnp.where(movable, st.p_vel + dv, 0.0)
     p_pos = st.p_pos + p_vel * DT
     own = p_pos[:, 0] * M                               # <0 on own side
-    own_c = jnp.clip(own, -(sp.half + sp.x_back), -0.15)
+    own_c = jnp.clip(own, -(sp.half + sp.x_back), -sp.p_x_min)
     y_c = jnp.clip(p_pos[:, 1], -(sp.hw + sp.y_side), sp.hw + sp.y_side)
     p_vel = p_vel.at[:, 0].set(jnp.where(own_c != own, 0.0, p_vel[:, 0]))
     p_vel = p_vel.at[:, 1].set(jnp.where(y_c != p_pos[:, 1], 0.0, p_vel[:, 1]))
@@ -263,6 +275,10 @@ def substep(sp: Sport, st: State, act, key):
     ball_side = jnp.where(st.ball_pos[0] < 0, 0, 1)
     if sp.floor_stops:
         bounce_ok = jnp.array(True)
+    elif sp.table_z > 0:
+        # a stroke before the ball has bounced on the striker's court is allowed here and
+        # judged below (obstruction); the serve bounces on both courts first
+        bounce_ok = st.bounces <= jnp.where(st.is_serve, 2, 1)
     else:
         must_bounce = (st.is_serve | st.is_return) if sp.two_bounce else st.is_serve
         bounce_ok = jnp.where(must_bounce, st.bounces == 1, st.bounces <= 1)
@@ -309,6 +325,8 @@ def substep(sp: Sport, st: State, act, key):
     zc = st.ball_pos[2] + fr * (ball_pos[2] - st.ball_pos[2])
     margin = zc - net_height(sp, yc)
     in_net_span = jnp.abs(yc) <= sp.post_y
+    if sp.table_z > 0:
+        in_net_span = in_net_span & (zc > sp.table_z)      # the net stands on the table
     into_net = crossing & in_net_span & (margin <= -sp.ball_r)
     cord = crossing & in_net_span & (margin > -sp.ball_r) & (margin <= sp.ball_r)
     clean = crossing & ~into_net & ~cord
@@ -323,7 +341,20 @@ def substep(sp: Sport, st: State, act, key):
     # --- floor
     floor = flying & (ball_pos[2] <= sp.ball_r) & (ball_vel[2] < 0)
     ball_pos = jnp.where(floor, ball_pos.at[2].set(sp.ball_r), ball_pos)
-    if sp.floor_stops:
+    if sp.table_z > 0:
+        # table top: only a ball coming down onto it from above bounces there
+        over = (jnp.abs(ball_pos[0]) <= sp.half) & (jnp.abs(ball_pos[1]) <= sp.hw)
+        table = (flying & over & (ball_pos[2] <= sp.table_z + sp.ball_r) & (st.ball_pos[2] >= sp.table_z)
+                 & (ball_vel[2] < 0))
+        ball_pos = jnp.where(table, ball_pos.at[2].set(sp.table_z + sp.ball_r), ball_pos)
+        contact_ = floor | table
+        b_vel, b_spin = floor_bounce(sp, ball_vel, ball_spin)
+        ball_vel = jnp.where(contact_, b_vel, ball_vel)
+        ball_spin = jnp.where(contact_, b_spin, ball_spin)
+        tiny = contact_ & (jnp.abs(ball_vel[2]) < 0.3)
+        ball_vel = jnp.where(tiny, ball_vel.at[2].set(0.0), ball_vel)
+        grounded = st.grounded | (tiny & (jnp.linalg.norm(ball_vel) < 0.2))
+    elif sp.floor_stops:
         ball_vel = jnp.where(floor, jnp.zeros(3), ball_vel)
         grounded = st.grounded | floor
     else:
@@ -359,6 +390,31 @@ def substep(sp: Sport, st: State, act, key):
         winner = jnp.where(ev, 1 - loser, winner)
         reason = jnp.where(ev, reason_f, reason)
         new_bounces = bounces + floor.astype(jnp.int32)
+    elif sp.table_z > 0:
+        # table tennis: bounces count table touches. The serve touches the server's court and
+        # then the receiver's (Law 2.6.3); a return touches the opponent's court directly (2.7.1)
+        own_side = s == hitter_
+        need = jnp.where(is_serve, 2, 1)
+        srv_fault = is_serve & jnp.where(bounces == 0, ~own_side, (bounces == 1) & own_side)
+        srv_let = is_serve & (bounces == 1) & ~own_side & net_touched & sp.serve_lets
+        lose_first = ~is_serve & (bounces == 0) & own_side
+        done_ = bounces == need                              # the receiver let it bounce again
+        # touching the floor: a fault or out before the ball has reached the opponent's court,
+        # a winner after it (2.10.1.3)
+        short = bounces < need
+        srv_fault = (table & srv_fault) | (floor & is_serve & short)
+        dbl = srv_fault & (st.attempt + 1 >= sp.max_serves)
+        lose = (table & lose_first) | (floor & ~is_serve & short)
+        win = (table & done_) | (floor & ~short)
+        w = jnp.where(lose, 1 - hitter_, jnp.where(dbl, 1 - st.server, jnp.where(win, hitter_, -1)))
+        r = jnp.where(lose, jnp.where(table, R_NET, R_OUT),
+                      jnp.where(dbl, R_DOUBLE_FAULT, jnp.where(win, R_WINNER, R_NONE)))
+        ev = contact_ & rally
+        winner = jnp.where(ev, w, winner)
+        reason = jnp.where(ev, r, reason)
+        fault = ev & srv_fault & ~dbl
+        let = ev & table & srv_let
+        new_bounces = bounces + table.astype(jnp.int32)
     else:
         first = bounces == 0
         own_side = s == hitter_
@@ -391,6 +447,13 @@ def substep(sp: Sport, st: State, act, key):
         k_fault = volley & in_kitchen
         winner = jnp.where(k_fault, 1 - hitter, winner)
         reason = jnp.where(k_fault, R_KITCHEN, reason)
+    if sp.table_z > 0:
+        # striking the ball before it has touched your court is obstruction (Law 2.5.8), unless
+        # it had already passed beyond your end line without touching it (2.10.1.4)
+        volley = any_hit & (st.bounces < jnp.where(st.is_serve, 2, 1))
+        past_end = jnp.abs(st.ball_pos[0]) > sp.half
+        winner = jnp.where(volley, jnp.where(past_end, hitter, 1 - hitter), winner)
+        reason = jnp.where(volley, jnp.where(past_end, R_OUT, R_VOLLEY), reason)
     t = st.t + DT
     timeout = rally & (t > sp.point_time_max) & (winner < 0)
     winner = jnp.where(timeout, 2, winner)
@@ -416,7 +479,7 @@ def substep(sp: Sport, st: State, act, key):
     events = Events(
         hit=hit_ev, serve=do_serve,
         launch_speed=jnp.where(do_serve, s_speed, jnp.where(any_hit, h_speed, 0.0)),
-        bounce=floor, net=into_net, cord=cord,
+        bounce=contact_ if sp.table_z > 0 else floor, net=into_net, cord=cord,
         clean_cross=clean & rally & (idx == hitter_) & (ball_pos[0] * M[jnp.clip(hitter_, 0, 1)] > 0),
         fault=fault, let=let, point_end=ended & (st.winner < 0),
     )

@@ -102,6 +102,7 @@ export class Rig {
   update(dt: number, ctx: CamContext) {
     const { sport: s, players, ball } = ctx;
     const tennis = s.name === 'tennis';
+    const tt = s.table_z > 0;
     if (this.mode === 'free') {
       const f = this.forward();
       const right = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0, 1, 0)).normalize();
@@ -126,12 +127,18 @@ export class Rig {
     let rate = 3;
     switch (this.mode) {
       case 'broadcast':
+        if (tt) {
+          // high behind one end, the usual television angle for table tennis
+          tp.set(-(s.half + 6.5), 4.6, 0);
+          tl.set(0.2, s.table_z, 0);
+          break;
+        }
         tp.set(-(s.half + (tennis ? 15 : 8.5)), tennis ? 14 : 8, 0);
         tl.set(tennis ? -4.5 : -1.8, 0, 0);
         break;
       case 'umpire':
         tp.copy(ctx.dims.umpire);
-        tl.set(THREE.MathUtils.clamp(ball.x, -s.half, s.half), 0.6, 0);
+        tl.set(THREE.MathUtils.clamp(ball.x, -s.half, s.half), tt ? s.table_z : 0.6, 0);
         rate = 4;
         break;
       case 'behind0':
@@ -139,21 +146,21 @@ export class Rig {
         const i = this.mode === 'behind0' ? 0 : 1;
         const sg = i === 0 ? 1 : -1;
         const p = players[i];
-        tp.set(p.x - sg * (tennis ? 4.5 : 3.2), tennis ? 2.6 : 2.4, p.z * 0.7);
-        tl.set(p.x + sg * (tennis ? 10 : 6), 1.0, p.z * 0.4);
+        tp.set(p.x - sg * (tennis ? 4.5 : tt ? 2.6 : 3.2), tennis ? 2.6 : tt ? 2.1 : 2.4, p.z * 0.7);
+        tl.set(p.x + sg * (tennis ? 10 : tt ? 3.5 : 6), tt ? 0.8 : 1.0, p.z * 0.4);
         rate = 4;
         break;
       }
       case 'follow':
-        tp.set(ball.x * 0.9, Math.max(1.6, ball.y + 1.8), ball.z + (tennis ? 7 : 5));
+        tp.set(ball.x * 0.9, Math.max(1.6, ball.y + (tt ? 0.9 : 1.8)), ball.z + (tennis ? 7 : tt ? 2.8 : 5));
         tl.copy(ball);
         rate = 4;
         break;
       case 'orbit': {
         this.orbitA += dt * 0.12;
-        const R = tennis ? 30 : 17;
-        tp.set(Math.cos(this.orbitA) * R, tennis ? 12 : 7.5, Math.sin(this.orbitA) * R);
-        tl.set(0, 0.5, 0);
+        const R = tennis ? 30 : tt ? 7 : 17;
+        tp.set(Math.cos(this.orbitA) * R, tennis ? 12 : tt ? 3.2 : 7.5, Math.sin(this.orbitA) * R);
+        tl.set(0, tt ? s.table_z : 0.5, 0);
         break;
       }
     }
