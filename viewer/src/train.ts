@@ -286,14 +286,30 @@ export class TrainPage {
       <label>Name <input id="nrName" value="${this.sport.replace('_', '')}-${stamp}" /></label>
       <label>Seasons to play now <input id="nrSeasons" type="number" value="50" min="1" /></label>
       <div class="nr-hint">you can always play more later, with different settings</div>
+      <label>Players are <select id="nrEngine">
+        <option value="style">hand-coded, evolving their style (fast, human-like)</option>
+        <option value="net">neural networks, evolving their weights</option></select></label>
+      <div class="nr-hint">styles: aggression, power, risk, ... each player plays like a person; evolution finds which styles win</div>
       <div class="nr-sep"></div>
-      ${this.fieldsHtml({}, true)}
+      ${this.fieldsHtml({ sigma: 0.08 }, true)}
       <div class="nr-foot"><button id="nrStart" class="primary">Start tournament</button></div>`;
+    const engine = f.querySelector<HTMLSelectElement>('#nrEngine')!;
+    const sigma = f.querySelector<HTMLInputElement>('input[data-k="sigma"]')!;
+    const brain = f.querySelector<HTMLInputElement>('input[data-k="hidden"]')!.closest('label')!;
+    const sync = () => {
+      // styles live in [0, 1] and mutate in bigger steps than network weights; they have no brain size
+      sigma.value = engine.value === 'style' ? '0.08' : '0.03';
+      brain.hidden = (brain.nextElementSibling as HTMLElement).hidden = engine.value === 'style';
+    };
+    engine.onchange = sync;
+    sync();
     f.querySelector<HTMLButtonElement>('#nrClose')!.onclick = () => (f.hidden = true);
     f.querySelector<HTMLButtonElement>('#nrStart')!.onclick = () => {
       const name = f.querySelector<HTMLInputElement>('#nrName')!.value;
       const seasons = Number(f.querySelector<HTMLInputElement>('#nrSeasons')!.value);
-      this.send({ type: 'start_run', spec: { name, sport: this.sport, seasons, ...this.collect() } });
+      const spec = { ...this.collect(), engine: engine.value };
+      if (engine.value === 'style') delete (spec as Record<string, unknown>).hidden;
+      this.send({ type: 'start_run', spec: { name, sport: this.sport, seasons, ...spec } });
       this.selected = name;
       f.hidden = true;
     };

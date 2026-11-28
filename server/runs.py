@@ -191,7 +191,10 @@ def start_run(spec: dict) -> str:
     sport = spec.get("sport")
     if sport not in TRAINABLE:
         raise ValueError(f"sport must be one of {', '.join(TRAINABLE)}")
-    _launch(name, ["--name", name, "--sport", sport, *_seasons(spec), *_settings(spec, True)])
+    engine = spec.get("engine", "net")
+    if engine not in ("net", "style"):
+        raise ValueError("engine must be net or style")
+    _launch(name, ["--name", name, "--sport", sport, "--engine", engine, *_seasons(spec), *_settings(spec, engine == "net")])
     return name
 
 

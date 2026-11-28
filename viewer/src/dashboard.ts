@@ -233,6 +233,14 @@ export function renderEvolution(run: Run, mark?: number) {
     }
   const lines = Object.keys(peak).filter((k) => peak[k] >= 0.08).sort((a, b) => peak[b] - peak[a]).slice(0, 6);
   const palette = ['#e4572e', '#2a7fb8', '#2f9e6e', '#9b6ad6', '#d9a03f', C.ink];
+  // style tournaments: which way each trait is being selected (0.5 is the baseline bot)
+  const traits = last?.style_names ?? [];
+  const tp = [...palette, '#7a7a7a'];
+  if (traits.length)
+    grid.append(
+      ch('Style of the top 10%', traits.map((t, i) => ({ name: t.replace('_', ' '), color: tp[i % tp.length], pts: s((r) => r.top10_style?.[i] ?? null) })), { yMin: 0, yMax: 1, ref: 0.5 }),
+      ch('Style of all players', traits.map((t, i) => ({ name: t.replace('_', ' '), color: tp[i % tp.length], pts: s((r) => r.mean_style?.[i] ?? null) })), { yMin: 0, yMax: 1, ref: 0.5 }),
+    );
   grid.append(
     ch("Today's players vs season 1's", [{ name: 'win share', color: '#2f9e6e', pts: s((r) => r.pop_vs_season1 ?? null) }], { yMin: 0, yMax: 1, ref: 0.5 }),
     ch('Top 10% vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.top10_vs_bot ?? null) }], { yMin: 0, yMax: 1, ref: 0.5 }),
@@ -246,6 +254,7 @@ export function renderEvolution(run: Run, mark?: number) {
     ch('How points end', endings(rows).map((k, i) => ({
       name: k.replace('_', ' '), color: REASON_COLORS[k] ?? palette[i % palette.length], pts: s((r) => r.reasons?.[k] ?? 0),
     })), { yMin: 0, yMax: 1 }),
+    ...(traits.length ? [ch('Fitness (share of speed lost when tired, average)', [{ name: 'fatigue', color: C.ink, pts: s((r) => r.mean_fatigue ?? null) }], { yMin: 0 })] : []),
     ch('Diversity (spread of genomes)', [{ name: 'diversity', color: C.ink, pts: s((r) => r.diversity) }], { yMin: 0 }),
     ch('Average age (seasons)', [{ name: 'age', color: C.ink, pts: s((r) => r.mean_age) }], { yMin: 0 }),
   );
@@ -321,16 +330,23 @@ export function renderSeason(run: Run, d: SeasonData, onWatch: Watch, showAll: b
       <tr><td>Diversity · average age</td><td>${d.diversity.toFixed(3)} · ${d.mean_age.toFixed(1)} seasons</td></tr>
       <tr><td>Settings</td><td><small>${cfg}</small></td></tr>
     </table>`;
+  const traits = d.style_names ?? [];
+  const bars = (st?: number[]) => (st ? `<span class="sbars">${st.map((v, i) =>
+    `<span title="${traits[i]?.replace('_', ' ')} ${v.toFixed(2)}"><i style="height:${Math.round(v * 100)}%"></i></span>`).join('')}</span>` : '');
+  if (traits.length)
+    el.querySelector('.season-sum')!.insertAdjacentHTML('afterbegin',
+      `<tr><td>Champion's style</td><td>${bars(d.champion_style)} <small>${traits.map((t, i) => `${t.replace('_', ' ')} ${d.champion_style?.[i]?.toFixed(2)}`).join(' · ')}</small></td></tr>`);
   const shown = showAll ? d.players : d.players.slice(0, 50);
   const names = new Map(d.players.map((p) => [p.id, p.name]));
   const table = document.createElement('table');
   table.className = 'standings';
-  table.innerHTML = `<tr><th>#</th><th>player</th><th>wins</th><th>pt diff</th><th>origin</th><th>bloodline</th><th></th></tr>` + shown.map((p) => {
+  table.innerHTML = `<tr><th>#</th><th>player</th><th>wins</th><th>pt diff</th><th>origin</th><th>bloodline</th>${traits.length ? `<th title="${traits.join(', ')}">style</th>` : ''}<th></th></tr>` + shown.map((p) => {
     const origin = p.born === 0 ? 'founder' : p.parents[0] < 0 ? `newcomer s${p.born}` : `child s${p.born}`;
     const rookie = p.born === d.season - 1 ? ' <small>rookie</small>' : '';
     const line = (p as EvoPlayer & { lineage?: number }).lineage;
     return `<tr><td>${p.rank}</td><td>${p.name}${rookie}</td><td>${p.score}</td><td>${p.diff > 0 ? '+' : ''}${p.diff}</td>
       <td>${origin}</td><td>${line !== undefined ? (d.lineage_names?.[String(line)] ?? names.get(line) ?? line) : ''}</td>
+      ${traits.length ? `<td>${bars(p.style)}</td>` : ''}
       <td><button data-a="${p.id}">${p.rank === 1 ? 'watch vs bot' : 'watch vs #1'}</button></td></tr>`;
   }).join('');
   for (const b of table.querySelectorAll<HTMLButtonElement>('button[data-a]')) {

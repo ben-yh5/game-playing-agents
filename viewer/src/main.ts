@@ -58,6 +58,8 @@ const bodyOf = (i: number) => {
   const b = matchBodies?.[i];
   return b ? { height: b[0], span: b[1], hand: b[2] } : undefined;
 };
+let matchStyles: (string | null)[] | null = null;   // per side: an evolved style in words
+const styleText = (i: number) => (matchStyles?.[i] ? ` · <em>${matchStyles[i]}</em>` : '');
 const bodyText = (i: number) => {
   const b = matchBodies?.[i];
   return b && b[2] !== 0 ? ` · ${Math.round(b[0] * 100)} cm${b[2] < 0 ? ' · lefty' : ''}${b[3] ? ` · ${Math.round(b[3] * 1000)} ms` : ''}` : '';
@@ -215,6 +217,7 @@ function onMessage(m: any) {
     case 'match':
       initScore = m.score;
       matchBodies = m.bodies ?? null;
+      matchStyles = m.styles ?? null;
       build(sports[m.sport]);            // figures are sized to this match's players
       matchActive = true;
       break;
@@ -424,7 +427,7 @@ const mmss = (t: number) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).
 function renderHoopsScore(sc: Score, clk: number | undefined, shot: number | undefined) {
   const sp = sports[builtSport];
   const rows = [0, 1]
-    .map((i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}</small></td><td class="pts">${sc.points[i]}</td></tr>`)
+    .map((i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small></td><td class="pts">${sc.points[i]}</td></tr>`)
     .join('');
   const game = sc.ot ? 'overtime' : clk !== undefined ? mmss(Math.max(0, (sp.game_len ?? 600) - clk)) : '';
   const shotClock = shot !== undefined ? `<span class="shot-clock${shot < 4 ? ' low' : ''}">${Math.ceil(shot)}</span>` : '';
@@ -443,7 +446,7 @@ function renderTeamScore(T: number, sc: Score, clk: number | undefined) {
   const head = soccer ? '<tr><th></th><th>goals</th></tr>' : '<tr><th></th><th>sets</th><th>points</th></tr>';
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small>${
         !soccer && server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${soccer ? '' : `<td class="num">${sc.sets?.[i] ?? 0}</td>`}<td class="pts">${sc.points[i]}</td></tr>`,
     )
@@ -463,7 +466,7 @@ function renderScore(T: number, clk?: number, shot?: number) {
   const head = `<tr><th></th>${tennis ? '<th>sets</th>' : ''}<th>games</th><th>${sc.tiebreak ? 'tiebreak' : 'points'}</th></tr>`;
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}${perTeam === 1 ? bodyText(i) : ''}${styleText(i)}</small>${
         server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${tennis ? `<td class="num">${sc.sets?.[i] ?? 0}</td>` : ''}<td class="num">${sc.games[i]}</td><td class="pts">${sc.points[i]}</td></tr>`,
     )

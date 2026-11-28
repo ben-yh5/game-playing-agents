@@ -114,6 +114,7 @@ export interface EvoPlayer {
   diff: number;
   born: number;
   parents: number[];
+  style?: number[];
 }
 
 export interface SeasonRow {
@@ -132,6 +133,12 @@ export interface SeasonRow {
   lineages?: Record<string, number>;
   lineage_names?: Record<string, string>;
   cfg?: Record<string, number>;
+  // style tournaments: trait names, then the population's, top 10%'s and champion's styles
+  style_names?: string[];
+  mean_style?: number[];
+  top10_style?: number[];
+  champion_style?: number[];
+  mean_fatigue?: number | null;
 }
 
 export interface Run {
