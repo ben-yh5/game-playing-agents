@@ -50,6 +50,7 @@ class LeagueConfig:
     hof_size: int = 10
     shaping: float = 0.05          # bonus for a clean crossing of the net, fading out ...
     shaping_seasons: int = 5       # ... over the first seasons
+    timeout_penalty: float = 0.3   # both players lose this much when a rally hits the time limit
     pg_warmup: int = 10            # value-only updates at the very start
     exploit: float = 0.25          # bottom share replaced by copies of the top share
     points: int = 11               # tournament matches: first to this many points
@@ -62,7 +63,7 @@ FIXED = ("sport", "name", "seed", "init")
 
 def ppo_cfg(cfg: LeagueConfig):
     return PPOConfig(sport=cfg.sport, num_envs=cfg.envs, rollout_len=cfg.rollout_len, groups=cfg.groups,
-                     lr=cfg.lr, traits=True)
+                     lr=cfg.lr, traits=True, timeout_penalty=cfg.timeout_penalty)
 
 
 def policy(params, obs):

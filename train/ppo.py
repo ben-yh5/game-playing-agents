@@ -48,6 +48,7 @@ class Config:
     # reward for a clean net crossing, fading linearly to 0 (pure win/loss) by shaping_until
     shaping: float = 0.1
     shaping_until: int = 1000
+    timeout_penalty: float = 0.0    # both players lose this when a rally hits the time limit
     groups: int = 8
     latest_prob: float = 0.5        # chance a group faces the current policy
     snapshot_every: int = 10
@@ -119,7 +120,8 @@ def make_rollout(sp, cfg: Config, extra):
             st2, r, info = step_v(st, jnp.stack([a0, a1], axis=1))
             tr = {
                 "obs": o0, "act": a0, "logp": nets.log_prob(learner, o0, a0),
-                "val": nets.value(learner, o0), "rew": r + shaping * info["clean"],
+                "val": nets.value(learner, o0),
+                "rew": r + shaping * info["clean"] - cfg.timeout_penalty * info["reason"][:, env.R_TIMEOUT],
                 "done": info["point_end"].astype(jnp.float32), "info": info,
             }
             return (st2, key), tr
