@@ -85,6 +85,7 @@ const pb = new Playback();
 let ws: WebSocket | null = null;
 let sports: Record<string, SportConsts> = {};
 let agents: Record<string, string[]> = {};
+let labels: Record<string, string> = {};
 let sport = 'badminton';
 let matchAgents = ['scripted', 'scripted'];
 let initScore: Score | null = null;
@@ -136,11 +137,13 @@ function onMessage(m: any) {
     case 'hello':
       sports = m.sports;
       agents = m.agents;
+      labels = m.labels ?? {};
       fillSelects();
       startMatch();
       break;
     case 'agents':
       agents = m.agents;
+      labels = { ...labels, ...(m.labels ?? {}) };
       fillSelects();
       break;
     case 'match':
@@ -155,7 +158,14 @@ function onMessage(m: any) {
       setLoading(null);
       break;
     case 'runs':
-      renderRuns($('runs'), m.runs as Run[], (m.comparisons ?? []) as Comparison[]);
+      renderRuns($('runs'), m.runs as Run[], (m.comparisons ?? []) as Comparison[], (s, ids, l) => {
+        labels = { ...labels, ...l };
+        sport = s;
+        matchAgents = [...ids];
+        fillSelects();
+        startMatch();
+        $('dash').classList.remove('open');
+      });
       break;
     case 'error':
       pb.pending = false;
@@ -171,8 +181,10 @@ function fillSelects() {
   sel.value = sport;
   for (const i of [0, 1]) {
     const a = $<HTMLSelectElement>(`agent${i}`);
-    const list = agents[sport] ?? [];
-    a.innerHTML = list.map((x) => `<option value="${x}">${x}</option>`).join('');
+    const list = [...(agents[sport] ?? [])];
+    // an evolved player picked from the standings may not be in the short list
+    for (const x of matchAgents) if (x.startsWith('evo/') && !list.includes(x)) list.push(x);
+    a.innerHTML = list.map((x) => `<option value="${x}">${labels[x] ?? x}</option>`).join('');
     if (!list.includes(matchAgents[i])) matchAgents[i] = list[0] ?? 'scripted';
     a.value = matchAgents[i];
   }
@@ -303,7 +315,7 @@ function renderScore(T: number) {
   const head = `<tr><th></th>${tennis ? '<th>sets</th>' : ''}<th>games</th><th>${sc.tiebreak ? 'tiebreak' : 'points'}</th></tr>`;
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${matchAgents[i]}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}</small>${
         server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${tennis ? `<td class="num">${sc.sets?.[i] ?? 0}</td>` : ''}<td class="num">${sc.games[i]}</td><td class="pts">${sc.points[i]}</td></tr>`,
     )

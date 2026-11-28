@@ -27,7 +27,7 @@ import websockets
 from sim import env, scripted
 from sim.scoring import make_score
 from sim.sports import SPORTS
-from train import networks
+from train import evolve, networks
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 POST_POINT = 1.6      # seconds to keep simulating after a point before the next serve
@@ -35,14 +35,47 @@ POST_MATCH = 4.0
 BUILTIN = ["scripted", "random", "idle"]
 
 
+def _evo_runs():
+    for d in sorted(RUNS.glob("*/")):
+        cfg = d / "config.json"
+        if cfg.exists():
+            meta = json.loads(cfg.read_text())
+            if meta.get("kind") == "evolution":
+                yield d, meta
+
+
+def _evo_season(d, season):
+    return json.loads((d / "seasons" / f"season_{season:04d}.json").read_text())
+
+
+def _evo_seasons(d):
+    return sorted(int(p.stem.split("_")[1]) for p in (d / "seasons").glob("season_*.json"))
+
+
 def list_agents():
+    """Agent ids per sport, plus display labels for evolved players."""
     out = {name: list(BUILTIN) for name in SPORTS}
+    labels = {}
     for ck in sorted(RUNS.glob("*/ckpt_*.npz")):
         meta = json.loads(ck.with_suffix(".json").read_text())
         for sport in networks.meta_sports(meta):
             if sport in out:
                 out[sport].append(f"{ck.parent.name}/{ck.stem}")
-    return out
+    # evolution: the latest season's top 5 and recent champions (id = evo/<run>/<season>/<player id>)
+    for d, meta in _evo_runs():
+        seasons = _evo_seasons(d)
+        if not seasons:
+            continue
+        latest = _evo_season(d, seasons[-1])
+        picks = [(seasons[-1], p) for p in latest["players"][:5]]
+        for s in reversed(seasons[-20:-1]):
+            c = _evo_season(d, s)["players"][0]
+            picks.append((s, c))
+        for s, p in picks:
+            aid = f"evo/{d.name}/{s}/{p['id']}"
+            out[meta["sport"]].append(aid)
+            labels[aid] = f"{d.name} · season {s} #{p['rank']} {p['name']}"
+    return out, labels
 
 
 def list_runs():
@@ -54,7 +87,15 @@ def list_runs():
         meta = json.loads(cfg.read_text())
         mpath = d / "metrics.jsonl"
         metrics = [json.loads(l) for l in mpath.read_text().splitlines()] if mpath.exists() else []
-        runs.append({"name": d.name, "sport": meta["sport"], "meta": meta, "metrics": metrics})
+        run = {"name": d.name, "sport": meta["sport"], "meta": meta, "metrics": metrics}
+        if meta.get("kind") == "evolution":
+            epath = d / "evolution.jsonl"
+            run["kind"] = "evolution"
+            run["seasons"] = [json.loads(l) for l in epath.read_text().splitlines()] if epath.exists() else []
+            if run["seasons"]:
+                last = _evo_season(d, run["seasons"][-1]["season"])
+                run["standings"] = {"season": last["season"], "players": last["players"][:12]}
+        runs.append(run)
     return runs
 
 
@@ -72,6 +113,7 @@ class SportSim:
         self.start = jax.jit(lambda st, server, side: env._update_pred(sp, env.start_point(sp, st, server, side)))
         self.scripted = [jax.jit(partial(scripted.action, sp, i=i)) for i in (0, 1)]
         self.policy = jax.jit(lambda p, o, k: networks.sample_action(p, o, k))
+        self.evo = jax.jit(evolve.act)
         self.predict = jax.jit(partial(env.predict_landing, sp))
 
 
@@ -160,6 +202,11 @@ class Session:
     def _load(self, aid):
         if aid in BUILTIN:
             return (aid, None, None)
+        if aid.startswith("evo/"):
+            _, run, season, pid = aid.split("/")
+            if json.loads((RUNS / run / "config.json").read_text())["sport"] != self.sp.name:
+                raise ValueError(f"{aid} plays a different sport")
+            return ("evo", evolve.load_player(RUNS / run, int(season), int(pid)), None)
         params, meta = networks.load(RUNS / f"{aid}.npz")
         sports = networks.meta_sports(meta)
         if self.sp.name not in sports:
@@ -192,6 +239,9 @@ class Session:
                 a = self.sim.scripted[i](self.st, key=ki)
             elif kind == "random":
                 a = scripted.random_action(ki)
+            elif kind == "evo":
+                obs = self.sim.observe(self.st) if obs is None else obs
+                a = self.sim.evo(params, obs[i])
             else:
                 obs = self.sim.observe(self.st) if obs is None else obs
                 a = self.sim.policy(params, jnp.concatenate([obs[i], extra]), ki)
@@ -263,10 +313,12 @@ class Session:
 
 async def handle(ws):
     session = None
+    agents, labels = list_agents()
     await ws.send(json.dumps({
         "type": "hello",
         "sports": {k: v._asdict() for k, v in SPORTS.items()},
-        "agents": list_agents(),
+        "agents": agents,
+        "labels": labels,
         "frame_dt": env.DT * env.FRAME_EVERY,
     }))
     async for raw in ws:
@@ -281,7 +333,8 @@ async def handle(ws):
                 frames, events = session.advance(int(msg.get("n", 60)))
                 await ws.send(json.dumps({"type": "frames", "frames": frames, "events": events}))
             elif kind == "agents":
-                await ws.send(json.dumps({"type": "agents", "agents": list_agents()}))
+                agents, labels = list_agents()
+                await ws.send(json.dumps({"type": "agents", "agents": agents, "labels": labels}))
             elif kind == "runs":
                 await ws.send(json.dumps({"type": "runs", "runs": list_runs(), "comparisons": list_comparisons()}))
         except Exception as e:          # report to the viewer instead of dropping the socket

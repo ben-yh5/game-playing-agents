@@ -1,6 +1,6 @@
 // Training dashboard: small line charts from runs/<name>/metrics.jsonl.
 import { C } from './look';
-import type { Comparison, Metric, Run, SportMetric } from './types';
+import type { Comparison, Metric, Run, SeasonRow, SportMetric } from './types';
 
 interface Series {
   name: string;
@@ -187,7 +187,63 @@ function sportCharts(sport: string, ms: Metric[], get: (m: Metric) => SportMetri
   ];
 }
 
-export function renderRuns(el: HTMLElement, runs: Run[], comparisons: Comparison[] = []) {
+export type Watch = (sport: string, ids: [string, string], labels: Record<string, string>) => void;
+
+function renderEvolution(run: Run, onWatch: Watch) {
+  const rows = run.seasons ?? [];
+  const last = rows[rows.length - 1];
+  const card = document.createElement('div');
+  card.className = 'run';
+  const pop = (run.meta as { pop?: number }).pop;
+  card.innerHTML = `<div class="run-head"><b>${run.name}</b><span class="tag">${run.sport} · evolution</span></div>
+    <div class="run-sub">${last ? `season ${last.season} · ${pop} players · ${fmtTime(last.wall)} · champion ${last.champion.name} (age ${last.champion.age})` : 'no seasons yet'}</div>`;
+  const s = (f: (r: SeasonRow) => number | null) => {
+    const out: [number, number][] = [];
+    for (const r of rows) {
+      const v = f(r);
+      if (v !== null && Number.isFinite(v)) out.push([r.season, v]);
+    }
+    return out;
+  };
+  const grid = document.createElement('div');
+  grid.className = 'charts';
+  grid.append(
+    chart('Champion vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.champ_vs_bot) }], { yMin: 0, yMax: 1, ref: 0.5 }),
+    chart('Champion vs past champions', [{ name: 'win share', color: '#e4572e', pts: s((r) => r.champ_vs_hof) }], { yMin: 0, yMax: 1, ref: 0.5 }),
+    chart('Rally length (hits / point)', [{ name: 'hits', color: '#2f9e6e', pts: s((r) => r.hits_per_point) }], { yMin: 0 }),
+    chart('How points end', Object.keys(REASON_COLORS).map((k) => ({ name: k.replace('_', ' '), color: REASON_COLORS[k], pts: s((r) => r.reasons?.[k] ?? 0) })), { yMin: 0, yMax: 1 }),
+    chart('Diversity (spread of genomes)', [{ name: 'diversity', color: C.ink, pts: s((r) => r.diversity) }], { yMin: 0 }),
+    chart('Average age (seasons)', [{ name: 'age', color: C.ink, pts: s((r) => r.mean_age) }], { yMin: 0 }),
+  );
+  card.appendChild(grid);
+
+  const st = run.standings;
+  if (st) {
+    const id = (pid: number) => `evo/${run.name}/${st.season}/${pid}`;
+    const labels: Record<string, string> = {};
+    for (const p of st.players) labels[id(p.id)] = `${run.name} · season ${st.season} #${p.rank} ${p.name}`;
+    const top = st.players[0];
+    const table = document.createElement('table');
+    table.className = 'standings';
+    table.innerHTML = `<tr><th>#</th><th>player</th><th>pts</th><th>origin</th><th></th></tr>` + st.players.map((p) => {
+      const origin = p.born === 0 ? 'founder' : p.parents[0] < 0 ? `newcomer s${p.born}` : `child s${p.born}`;
+      const rookie = p.born === st.season - 1 ? ' <small>rookie</small>' : '';
+      return `<tr><td>${p.rank}</td><td>${p.name}${rookie}</td><td>${p.score}</td><td>${origin}</td>
+        <td><button data-a="${p.id}">${p.rank === 1 ? 'watch vs bot' : 'watch vs #1'}</button></td></tr>`;
+    }).join('');
+    for (const b of table.querySelectorAll<HTMLButtonElement>('button[data-a]')) {
+      const pid = Number(b.dataset.a);
+      b.onclick = () => onWatch(run.sport, [id(pid), pid === top.id ? 'scripted' : id(top.id)], labels);
+    }
+    const h = document.createElement('div');
+    h.className = 'chart-title';
+    h.textContent = `Standings, season ${st.season}`;
+    card.append(h, table);
+  }
+  return card;
+}
+
+export function renderRuns(el: HTMLElement, runs: Run[], comparisons: Comparison[] = [], onWatch: Watch = () => {}) {
   el.innerHTML = '';
   for (const c of comparisons) el.appendChild(renderComparison(c));
   if (!runs.length) {
@@ -196,6 +252,10 @@ export function renderRuns(el: HTMLElement, runs: Run[], comparisons: Comparison
     return;
   }
   for (const run of runs) {
+    if (run.kind === 'evolution') {
+      el.appendChild(renderEvolution(run, onWatch));
+      continue;
+    }
     const ms = run.metrics;
     const last = ms[ms.length - 1];
     const sports = last?.per_sport ? Object.keys(last.per_sport) : [run.sport];

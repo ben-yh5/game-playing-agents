@@ -134,3 +134,8 @@ input[type='checkbox'] { accent-color: var(--ink); margin: 0 4px 0 0; }
 .cmp-table td { padding: 1px 10px 1px 0; }
 .cmp-table td:first-child { color: var(--muted); }
 .cmp-table small { color: var(--muted); }
+.standings { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 2px; }
+.standings th { text-align: left; font-weight: 500; color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: 0.05em; }
+.standings td { padding: 2px 6px 2px 0; border-top: 1px solid var(--line); }
+.standings small { color: var(--p0); margin-left: 4px; }
+.standings button { border-color: var(--line); font-size: 11px; padding: 1px 6px; white-space: nowrap; }

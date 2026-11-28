@@ -72,11 +72,37 @@ export interface Metric {
   pool_size: number;
 }
 
+export interface EvoPlayer {
+  id: number;
+  name: string;
+  rank: number;
+  score: number;
+  diff: number;
+  born: number;
+  parents: number[];
+}
+
+export interface SeasonRow {
+  season: number;
+  wall: number;
+  champion: { id: number; name: string; age: number; score: number };
+  champ_vs_bot: number;
+  champ_vs_hof: number | null;
+  hits_per_point: number;
+  reasons: Record<string, number>;
+  diversity: number;
+  mean_age: number;
+  best_newcomer_rank: number | null;
+}
+
 export interface Run {
   name: string;
   sport: string;
   meta: Record<string, unknown>;
   metrics: Metric[];
+  kind?: 'evolution';
+  seasons?: SeasonRow[];
+  standings?: { season: number; players: EvoPlayer[] };
 }
 
 export interface Rate {
