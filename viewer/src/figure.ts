@@ -1,4 +1,4 @@
-// Blocky player with a racket and procedural run / jump / swing animation.
+// Rounded mannequin player with a racket and procedural run / jump / swing animation.
 import * as THREE from 'three';
 import { C, shadows, toon } from './look';
 
@@ -23,10 +23,17 @@ export interface SwingState {
 const ease = (t: number) => t * t * (3 - 2 * t);
 const mix = (a: Pose, b: Pose, t: number): Pose => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
 
-function limb(w: number, h: number, d: number, color: string) {
-  const geo = new THREE.BoxGeometry(w, h, d);
-  geo.translate(0, -h / 2, 0);     // pivot at the top
+/** Capsule segment of total length len, pivoting at its top end. */
+function limb(r: number, len: number, color: string) {
+  const geo = new THREE.CapsuleGeometry(r, Math.max(len - 2 * r, 0.01), 4, 10);
+  geo.translate(0, -len / 2, 0);
   return new THREE.Mesh(geo, toon(color));
+}
+
+function ellipsoid(rx: number, ry: number, rz: number, color: string) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), toon(color));
+  m.scale.set(rx, ry, rz);
+  return m;
 }
 
 export class Figure {
@@ -34,6 +41,8 @@ export class Figure {
   private body = new THREE.Group();
   private legL: THREE.Mesh;
   private legR: THREE.Mesh;
+  private shinL: THREE.Mesh;
+  private shinR: THREE.Mesh;
   private armL: THREE.Mesh;
   private armR = new THREE.Group();
   private phase = 0;
@@ -42,34 +51,51 @@ export class Figure {
 
   constructor(shirt: string, shorts: string, sport: string) {
     this.root.add(this.body);
-    const hipY = 0.88;
-    this.legL = limb(0.17, 0.86, 0.19, shorts);
-    this.legR = limb(0.17, 0.86, 0.19, shorts);
-    this.legL.position.set(0.12, hipY, 0);
-    this.legR.position.set(-0.12, hipY, 0);
-    for (const leg of [this.legL, this.legR]) {
-      const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.09, 0.3), toon(C.shoe));
-      shoe.position.set(0, -0.82, 0.05);
-      leg.add(shoe);
-      this.body.add(leg);
-    }
-    const torso = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.62, 0.28), toon(shirt));
-    torso.position.y = hipY + 0.31;
-    const head = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.27, 0.27), toon(C.skin));
-    head.position.y = hipY + 0.62 + 0.17;
-    const band = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.06, 0.29), toon(shorts));
-    band.position.y = 0.06;
-    head.add(band);
-    this.body.add(torso, head);
+    const hipY = 0.9;
 
-    this.armL = limb(0.12, 0.62, 0.12, shirt);
-    this.armL.position.set(0.31, hipY + 0.58, 0);
+    // legs: thigh + shin (knee bends while running), rounded shoe
+    const legs: THREE.Mesh[] = [];
+    const shins: THREE.Mesh[] = [];
+    for (const x of [0.1, -0.1]) {
+      const thigh = limb(0.08, 0.46, shorts);
+      thigh.position.set(x, hipY, 0);
+      const shin = limb(0.062, 0.46, C.skin);
+      shin.position.y = -0.44;
+      const shoe = ellipsoid(0.07, 0.045, 0.13, C.shoe);
+      shoe.position.set(0, -0.44, 0.04);
+      shin.add(shoe);
+      thigh.add(shin);
+      this.body.add(thigh);
+      legs.push(thigh);
+      shins.push(shin);
+    }
+    [this.legL, this.legR] = legs;
+    [this.shinL, this.shinR] = shins;
+
+    const hips = ellipsoid(0.19, 0.12, 0.13, shorts);
+    hips.position.y = hipY + 0.02;
+    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.15, 0.28, 4, 12), toon(shirt));
+    torso.scale.set(1.2, 1, 0.75);
+    torso.position.y = hipY + 0.33;
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.055, 0.1, 10), toon(C.skin));
+    neck.position.y = hipY + 0.66;
+    const head = ellipsoid(0.11, 0.13, 0.12, C.skin);
+    head.position.y = hipY + 0.8;
+    const band = new THREE.Mesh(new THREE.TorusGeometry(0.112, 0.018, 6, 20), toon(shorts));
+    band.rotation.x = Math.PI / 2;
+    band.position.y = 0.05 / 0.13;
+    band.scale.set(1 / 0.11, 1 / 0.12, 1 / 0.13);
+    head.add(band);
+    this.body.add(hips, torso, neck, head);
+
+    this.armL = limb(0.05, 0.62, shirt);
+    this.armL.position.set(0.22, hipY + 0.56, 0);
     this.armL.rotation.x = -0.2;
-    const armR = limb(0.12, 0.62, 0.12, shirt);
-    this.armR.position.set(-0.31, hipY + 0.58, 0);
+    const armR = limb(0.05, 0.62, shirt);
+    this.armR.position.set(-0.22, hipY + 0.56, 0);
     this.armR.rotation.order = 'YZX';
     this.armR.add(armR);
-    const hand = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.1, 0.11), toon(C.skin));
+    const hand = ellipsoid(0.05, 0.055, 0.05, C.skin);
     hand.position.y = -0.64;
     this.armR.add(hand);
     this.armR.add(this.racket(sport));
@@ -120,6 +146,9 @@ export class Figure {
     const legSwing = airborne ? 0 : Math.sin(this.phase) * 0.75 * k;
     this.legL.rotation.x = airborne ? -0.45 : legSwing;
     this.legR.rotation.x = airborne ? -0.2 : -legSwing;
+    // knees bend on the back-swinging leg, and tuck in the air
+    this.shinL.rotation.x = airborne ? 0.7 : 0.1 + Math.max(0, Math.sin(this.phase + 1.2)) * 1.1 * k;
+    this.shinR.rotation.x = airborne ? 0.35 : 0.1 + Math.max(0, -Math.sin(this.phase + 1.2)) * 1.1 * k;
     this.body.position.y = airborne ? 0 : Math.abs(Math.sin(this.phase)) * 0.05 * k;
     this.body.rotation.x = 0.12 * k;
     this.armL.rotation.x = -0.2 - legSwing * 0.8;

@@ -1,4 +1,4 @@
-// Indoor hall diorama: wooden floor slab, court surface + lines, net, walls, bleachers.
+// Court only: a plain floor, court surface + lines, and the net. No hall decorations.
 import * as THREE from 'three';
 import { C, noOutline, shadows, toon, v3 } from './look';
 import type { SportConsts } from './types';
@@ -7,29 +7,6 @@ export interface HallDims {
   hx: number;           // half length of the floor (sim x)
   hy: number;           // half width of the floor (sim y)
   umpire: THREE.Vector3; // umpire eye position (three coords)
-}
-
-function plankTexture() {
-  const c = document.createElement('canvas');
-  c.width = c.height = 512;
-  const g = c.getContext('2d')!;
-  const rows = 16;
-  const h = 512 / rows;
-  for (let r = 0; r < rows; r++) {
-    const shade = 228 + Math.round(Math.sin(r * 12.9898) * 6);
-    g.fillStyle = `rgb(${shade}, ${shade - 27}, ${shade - 72})`;
-    g.fillRect(0, r * h, 512, h);
-    g.fillStyle = 'rgba(120, 80, 40, 0.28)';
-    g.fillRect(0, r * h, 512, 1.5);
-    const off = ((r * 137) % 4) * 128 + 40;
-    g.fillRect(off % 512, r * h, 1.5, h);
-    g.fillRect((off + 256) % 512, r * h, 1.5, h);
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.anisotropy = 8;
-  return t;
 }
 
 function netTexture() {
@@ -154,89 +131,14 @@ function net(g: THREE.Group, s: SportConsts) {
   }
 }
 
-function wallWithWindows(len: number, height: number, along: 'x' | 'y', at: THREE.Vector3, inward: number) {
-  const g = new THREE.Group();
-  const thick = 0.35;
-  const w = along === 'x' ? len : thick;
-  const d = along === 'x' ? thick : len;
-  g.add(box(w, height, d, C.wall, at.clone().setY(height / 2)));
-  g.add(box(along === 'x' ? len : thick + 0.1, 0.25, along === 'x' ? thick + 0.1 : len, C.trim, at.clone().setY(0.6)));
-  const nWin = Math.max(2, Math.floor(len / 4.5));
-  for (let i = 0; i < nWin; i++) {
-    const u = -len / 2 + (len / nWin) * (i + 0.5);
-    const ww = (len / nWin) * 0.62;
-    const wh = height * 0.38;
-    const c = at.clone().setY(height * 0.62);
-    if (along === 'x') c.x += u;
-    else c.z += u;
-    const offset = (thick / 2 + 0.02) * inward;
-    if (along === 'x') c.z += offset;
-    else c.x += offset;
-    const fw = along === 'x' ? ww + 0.16 : 0.06;
-    const fd = along === 'x' ? 0.06 : ww + 0.16;
-    g.add(box(fw, wh + 0.16, fd, C.frame, c));
-    const pane = box(along === 'x' ? ww : 0.07, wh, along === 'x' ? 0.07 : ww, C.window, c);
-    g.add(pane);
-    // mullion
-    g.add(box(along === 'x' ? 0.06 : 0.08, wh, along === 'x' ? 0.08 : 0.06, C.frame, c));
-  }
-  return g;
-}
-
-function bleachers(g: THREE.Group, hx: number, yStart: number, depth: number) {
-  const rows = 4;
-  const rowD = depth / rows;
-  const len = hx * 1.3;
-  const seats: THREE.Vector3[] = [];
-  for (let r = 0; r < rows; r++) {
-    const h = 0.45 * (r + 1);
-    const y = yStart + rowD * (r + 0.5);
-    g.add(box(len, h, rowD, r % 2 ? C.bleacher : C.bleacherTop, v3(0, y, h / 2)));
-    for (let x = -len / 2 + 0.5; x < len / 2 - 0.3; x += 0.62) {
-      if (Math.sin(x * 7.13 + r * 3.7) > -0.25) seats.push(v3(x + Math.sin(x * 3.1 + r) * 0.08, y + 0.05, h));
-    }
-  }
-  const palette = ['#ef8f6a', '#6ba8cd', '#f2c46d', '#9cc98f', '#c7a2d6', '#f0a7b5', '#8fb5a6'];
-  const body = new THREE.InstancedMesh(new THREE.BoxGeometry(0.36, 0.5, 0.28), toon('#ffffff'), seats.length);
-  const head = new THREE.InstancedMesh(new THREE.BoxGeometry(0.22, 0.22, 0.22), toon(C.skin), seats.length);
-  const m = new THREE.Matrix4();
-  seats.forEach((p, i) => {
-    m.makeTranslation(p.x, p.y + 0.25, p.z);
-    body.setMatrixAt(i, m);
-    body.setColorAt(i, new THREE.Color(palette[(i * 5) % palette.length]));
-    m.makeTranslation(p.x, p.y + 0.63, p.z);
-    head.setMatrixAt(i, m);
-  });
-  shadows(body);
-  shadows(head);
-  g.add(body, head);
-}
-
-function umpireChair(g: THREE.Group, y: number, seatH: number) {
-  const c = new THREE.Group();
-  for (const dx of [-0.3, 0.3])
-    for (const dy of [-0.3, 0.3]) c.add(box(0.07, seatH, 0.07, C.chair, v3(dx, y + dy, seatH / 2)));
-  c.add(box(0.75, 0.08, 0.75, C.chair, v3(0, y, seatH)));
-  c.add(box(0.75, 0.6, 0.08, C.chair, v3(0, y - 0.35, seatH + 0.3)));
-  for (let k = 1; k < 4; k++) c.add(box(0.6, 0.05, 0.08, C.chair, v3(0, y + 0.34, (seatH * k) / 4)));
-  g.add(c);
-}
-
 export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims } {
   const tennis = s.name === 'tennis';
   const g = new THREE.Group();
   const hx = tennis ? 19 : 10;
   const hy = tennis ? 13.5 : 8;
-  const slab = 0.6;
 
-  // floor slab (a diorama block)
-  const side = new THREE.Mesh(new THREE.BoxGeometry(2 * hx, slab, 2 * hy), toon(C.woodSide));
-  side.position.y = -slab / 2 - 0.001;
-  side.receiveShadow = true;
-  g.add(side);
-  const floorMat = new THREE.MeshToonMaterial({ map: plankTexture(), color: '#ffffff' });
-  floorMat.map!.repeat.set((2 * hx) / 3, (2 * hy) / 3);
-  rect(g, -hx, hx, -hy, hy, 0, floorMat);
+  // plain floor to catch shadows
+  rect(g, -hx, hx, -hy, hy, 0, flat(C.floor, 0));
 
   // court surface
   if (tennis) {
@@ -248,16 +150,9 @@ export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims 
   courtLines(g, s);
   net(g, s);
 
-  // far end wall and back side wall with windows; the near end and the umpire side stay open
-  const height = tennis ? 7 : 5.5;
-  g.add(wallWithWindows(2 * hy, height, 'y', v3(hx + 0.17, 0, 0), -1));
-  g.add(wallWithWindows(2 * hx + 0.35, height, 'x', v3(0.17, hy + 0.17, 0), 1));
-  const bleachStart = tennis ? 5.485 + 3.66 + 0.4 : 3.6 + 0.9;
-  bleachers(g, hx, bleachStart, hy - bleachStart - 0.2);
-
+  // umpire camera position (no chair drawn)
   const umpY = -((tennis ? 5.485 : 3.05) + 1.1);
   const seatH = tennis ? 2.0 : 1.5;
-  umpireChair(g, umpY, seatH);
 
   return { group: g, dims: { hx, hy, umpire: v3(0, umpY, seatH + 0.95) } };
 }
