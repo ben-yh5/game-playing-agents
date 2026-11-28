@@ -1,0 +1,455 @@
+import * as THREE from 'three';
+import { BallView } from './ball';
+import { MODES, Rig } from './camera';
+import { renderRuns } from './dashboard';
+import { Figure, type SwingState, type SwingType } from './figure';
+import { buildHall, type HallDims } from './hall';
+import { InkPass } from './ink';
+import { C, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
+import { Playback } from './playback';
+import type { Ev, Frame, Run, Score, SportConsts } from './types';
+
+const WS_PORT = new URLSearchParams(location.search).get('port') ?? '8777';
+const WS_URL = `ws://${location.hostname || 'localhost'}:${WS_PORT}`;
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+// ---------------------------------------------------------------- scene
+const canvas = $<HTMLCanvasElement>('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const ink = new InkPass(renderer);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(C.paper);
+const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 400);
+camera.layers.enable(1);
+
+scene.add(new THREE.HemisphereLight('#fff6e4', '#c9b08a', 1.6));
+const sun = new THREE.DirectionalLight('#fff0d4', 2.2);
+sun.position.set(-14, 26, 18);
+sun.castShadow = true;
+sun.shadow.mapSize.set(4096, 4096);
+sun.shadow.bias = -0.0004;
+sun.shadow.normalBias = 0.02;
+sun.shadow.radius = 4;
+scene.add(sun, sun.target);
+
+const ball = new BallView();
+scene.add(ball.group);
+const rig = new Rig(camera, canvas);
+
+let hall: THREE.Group | null = null;
+let dims: HallDims | null = null;
+let figures: Figure[] = [];
+let builtSport = '';
+
+function build(s: SportConsts) {
+  if (hall) scene.remove(hall);
+  for (const f of figures) scene.remove(f.root);
+  const h = buildHall(s);
+  hall = h.group;
+  dims = h.dims;
+  scene.add(hall);
+  figures = [new Figure(C.p0, C.p0b, s.name), new Figure(C.p1, C.p1b, s.name)];
+  for (const f of figures) scene.add(f.root);
+  const sc = sun.shadow.camera;
+  sc.left = -dims.hx - 2;
+  sc.right = dims.hx + 2;
+  sc.top = dims.hy + 6;
+  sc.bottom = -dims.hy - 6;
+  sc.near = 1;
+  sc.far = 80;
+  sc.updateProjectionMatrix();
+  ball.setSport(s.name);
+  builtSport = s.name;
+}
+
+function resize() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+  ink.setSize(w, h);
+  ball.setResolution(w, h);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// ---------------------------------------------------------------- server link
+const pb = new Playback();
+let ws: WebSocket | null = null;
+let sports: Record<string, SportConsts> = {};
+let agents: Record<string, string[]> = {};
+let sport = 'badminton';
+let matchAgents = ['scripted', 'scripted'];
+let initScore: Score | null = null;
+let matchActive = false;
+let matchStart = 0;
+
+const loading = $('loading');
+function setLoading(text: string | null, sub = '') {
+  loading.classList.toggle('hidden', text === null);
+  if (text !== null) {
+    $('loadingText').textContent = text;
+    $('loadingSub').textContent = sub;
+  }
+}
+
+let toastTimer = 0;
+function toast(msg: string) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.style.display = 'block';
+  clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => (t.style.display = 'none'), 6000);
+}
+
+function send(o: object) {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o));
+}
+
+function connect() {
+  setLoading('Connecting to the sim server…', `${WS_URL} — start it with: uv run python -m server.app`);
+  ws = new WebSocket(WS_URL);
+  ws.onmessage = (e) => onMessage(JSON.parse(e.data));
+  ws.onclose = () => {
+    matchActive = false;
+    pb.pending = false;
+    setTimeout(connect, 1500);
+  };
+}
+
+function startMatch() {
+  pb.reset();
+  matchActive = false;
+  setLoading('Warming up the physics…', 'JAX compiles the simulator on first use (a few seconds)');
+  send({ type: 'match', sport, agents: matchAgents });
+}
+
+function onMessage(m: any) {
+  switch (m.type) {
+    case 'hello':
+      sports = m.sports;
+      agents = m.agents;
+      fillSelects();
+      startMatch();
+      break;
+    case 'agents':
+      agents = m.agents;
+      fillSelects();
+      break;
+    case 'match':
+      initScore = m.score;
+      if (builtSport !== m.sport) build(sports[m.sport]);
+      matchActive = true;
+      break;
+    case 'frames':
+      pb.pending = false;
+      if (!pb.started && m.frames.length) matchStart = m.frames[0].t;
+      pb.add(m.frames as Frame[], m.events as Ev[]);
+      setLoading(null);
+      break;
+    case 'runs':
+      renderRuns($('runs'), m.runs as Run[]);
+      break;
+    case 'error':
+      pb.pending = false;
+      toast(m.message);
+      break;
+  }
+}
+
+// ---------------------------------------------------------------- UI controls
+function fillSelects() {
+  const sel = $<HTMLSelectElement>('sport');
+  sel.innerHTML = Object.keys(sports).map((s) => `<option value="${s}">${s}</option>`).join('');
+  sel.value = sport;
+  for (const i of [0, 1]) {
+    const a = $<HTMLSelectElement>(`agent${i}`);
+    const list = agents[sport] ?? [];
+    a.innerHTML = list.map((x) => `<option value="${x}">${x}</option>`).join('');
+    if (!list.includes(matchAgents[i])) matchAgents[i] = list[0] ?? 'scripted';
+    a.value = matchAgents[i];
+  }
+}
+
+$<HTMLSelectElement>('sport').onchange = (e) => {
+  sport = (e.target as HTMLSelectElement).value;
+  matchAgents = ['scripted', 'scripted'];
+  fillSelects();
+  startMatch();
+};
+for (const i of [0, 1])
+  $<HTMLSelectElement>(`agent${i}`).onchange = (e) => {
+    matchAgents[i] = (e.target as HTMLSelectElement).value;
+    startMatch();
+  };
+$('newMatch').onclick = () => {
+  send({ type: 'agents' });
+  startMatch();
+};
+
+const playBtn = $('play');
+function setPlaying(p: boolean) {
+  pb.playing = p;
+  playBtn.textContent = p ? '❚❚' : '▶';
+}
+playBtn.onclick = () => setPlaying(!pb.playing);
+
+const SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4];
+const speedBtns = SPEEDS.map((s) => {
+  const b = document.createElement('button');
+  b.textContent = s === 0.1 ? 'slo-mo' : `${s}×`;
+  b.onclick = () => {
+    pb.speed = s;
+    speedBtns.forEach((x) => x.classList.toggle('on', x === b));
+  };
+  $('speeds').appendChild(b);
+  return b;
+});
+speedBtns[3].classList.add('on');
+
+const camBtns = MODES.map((m) => {
+  const b = document.createElement('button');
+  b.textContent = m.key;
+  b.title = `${m.label} (${m.key})`;
+  b.onclick = () => rig.setMode(m.mode);
+  $('cams').appendChild(b);
+  return { b, m };
+});
+rig.onModeChange = (mode) => camBtns.forEach(({ b, m }) => b.classList.toggle('on', m.mode === mode));
+rig.setMode('broadcast');
+
+const scrub = $<HTMLInputElement>('scrub');
+let scrubbing = false;
+scrub.addEventListener('pointerdown', () => (scrubbing = true));
+scrub.addEventListener('pointerup', () => (scrubbing = false));
+scrub.addEventListener('input', () => {
+  pb.T = Number(scrub.value);
+});
+$('live').onclick = () => (pb.T = Math.max(pb.oldest, pb.newest - 0.2));
+
+$<HTMLInputElement>('bigBall').onchange = (e) => (ball.big = (e.target as HTMLInputElement).checked);
+$<HTMLInputElement>('trail').onchange = (e) => (ball.showTrail = (e.target as HTMLInputElement).checked);
+
+const dash = $('dash');
+$('dashBtn').onclick = () => {
+  dash.classList.toggle('open');
+  if (dash.classList.contains('open')) send({ type: 'runs' });
+};
+$('dashClose').onclick = () => dash.classList.remove('open');
+$('dashRefresh').onclick = () => send({ type: 'runs' });
+
+window.addEventListener('keydown', (e) => {
+  if (document.activeElement instanceof HTMLSelectElement) return;
+  if (e.key === ' ') {
+    e.preventDefault();
+    setPlaying(!pb.playing);
+  } else if (e.key === 'ArrowLeft') pb.T = Math.max(pb.oldest, pb.T - 3);
+  else if (e.key === 'ArrowRight') pb.T = Math.min(pb.newest, pb.T + 3);
+});
+
+// ---------------------------------------------------------------- per-frame view logic
+const REASON_TEXT: Record<string, string> = {
+  winner: 'Winner!',
+  out: 'Out!',
+  net: 'Into the net',
+  double_fault: 'Double fault',
+  timeout: 'Rally timed out',
+};
+
+function scoreAt(T: number): Score | null {
+  return pb.lastBefore('point', T)?.score ?? initScore;
+}
+
+function renderScore(T: number) {
+  const sc = scoreAt(T);
+  if (!sc) return;
+  const server = pb.lastBefore('serve', T)?.server ?? sc.server;
+  const tennis = sport === 'tennis';
+  const head = `<tr><th></th>${tennis ? '<th>sets</th>' : ''}<th>games</th><th>${sc.tiebreak ? 'tiebreak' : 'points'}</th></tr>`;
+  const rows = [0, 1]
+    .map(
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>· ${matchAgents[i]}</small>${
+        server === i ? '<span class="serve-dot" title="serving"></span>' : ''
+      }</td>${tennis ? `<td class="num">${sc.sets?.[i] ?? 0}</td>` : ''}<td class="num">${sc.games[i]}</td><td class="pts">${sc.points[i]}</td></tr>`,
+    )
+    .join('');
+  const html = `<table>${head}${rows}</table>`;
+  const el = $('score');
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
+function renderBanner(T: number) {
+  let html = '';
+  const over = pb.between(T - 5, T).filter((e) => e.type === 'match_over').pop();
+  const pt = pb.between(T - 2.6, T).filter((e) => e.type === 'point').pop();
+  const fl = pb.between(T - 1.4, T).filter((e) => e.type === 'fault' || e.type === 'let').pop();
+  if (over && over.type === 'match_over') {
+    html = `<div class="b" style="border-color:${PLAYER_COLORS[over.winner]}">${PLAYER_NAMES[over.winner]} wins the match!<small>next match starting…</small></div>`;
+  } else if (pt && pt.type === 'point') {
+    const who = pt.winner === 2 ? 'no point' : `point ${PLAYER_NAMES[pt.winner]}`;
+    html = `<div class="b">${REASON_TEXT[pt.reason] ?? pt.reason}<small>${who}</small></div>`;
+  } else if (fl) {
+    html = `<div class="b">${fl.type === 'fault' ? 'Fault' : 'Let'}<small>${fl.type === 'fault' ? 'second serve' : 'replay the serve'}</small></div>`;
+  }
+  const el = $('banner');
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
+const labelEls = new Map<number, HTMLDivElement>();
+function renderLabels(T: number, playerPos: THREE.Vector3[]) {
+  const live = new Set<number>();
+  const hits = pb.between(T - 1.3, T);
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  for (const e of hits) {
+    if (e.type !== 'hit') continue;
+    const id = Math.round(e.t * 1000) * 2 + e.player;
+    live.add(id);
+    let el = labelEls.get(id);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'label';
+      el.style.borderColor = PLAYER_COLORS[e.player];
+      el.innerHTML = `${e.kind}<small>${Math.round(e.speed * 3.6)} km/h</small>`;
+      $('labels').appendChild(el);
+      labelEls.set(id, el);
+    }
+    const age = T - e.t;
+    const p = playerPos[e.player].clone();
+    p.y += 2.5;
+    p.project(camera);
+    const visible = p.z < 1;
+    const x = ((p.x + 1) / 2) * w;
+    const y = ((1 - p.y) / 2) * h - age * 30;
+    const pop = age < 0.15 ? 0.6 + (age / 0.15) * 0.5 : 1.1 - Math.min(0.1, (age - 0.15) * 0.5);
+    el.style.opacity = visible ? String(Math.max(0, Math.min(1, (1.3 - age) / 0.4))) : '0';
+    el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%) scale(${pop})`;
+  }
+  for (const [id, el] of labelEls)
+    if (!live.has(id)) {
+      el.remove();
+      labelEls.delete(id);
+    }
+}
+
+function swingType(e: Extract<Ev, { type: 'hit' }>, i: number): SwingType {
+  if (e.serve) return sport === 'tennis' ? 'overhead' : 'under';
+  const s = pb.sample(e.t);
+  const p = s ? s.p[i] : [0, 0, 0];
+  const rel = e.pos[2] - p[2];
+  if (rel > 1.85) return 'overhead';
+  if (sport === 'badminton' && rel < 0.95) return 'under';
+  const m = i === 0 ? 1 : -1;
+  return -(e.pos[1] - p[1]) * m >= 0 ? 'forehand' : 'backhand';
+}
+
+const swingCache = new Map<number, SwingType>();
+function swingFor(i: number, T: number): SwingState | null {
+  const next = pb.firstAfter('hit', T, (e) => e.player === i && e.t - T < 0.4);
+  const typeOf = (e: Extract<Ev, { type: 'hit' }>) => {
+    const k = Math.round(e.t * 1000) * 2 + i;
+    let t = swingCache.get(k);
+    if (!t) {
+      t = swingType(e, i);
+      swingCache.set(k, t);
+    }
+    return t;
+  };
+  if (next && next.t - T < 0.35) return { type: typeOf(next), stage: 'back', p: 1 - (next.t - T) / 0.35 };
+  let prev: Extract<Ev, { type: 'hit' }> | null = null;
+  for (let k = pb.events.length - 1; k >= 0; k--) {
+    const e = pb.events[k];
+    if (e.t <= T && e.type === 'hit' && e.player === i) {
+      prev = e;
+      break;
+    }
+    if (e.t < T - 1) break;
+  }
+  if (prev && T - prev.t < 0.6) return { type: typeOf(prev), stage: 'follow', p: (T - prev.t) / 0.6 };
+  return null;
+}
+
+const tmpBall = new THREE.Vector3();
+const tmpVel = new THREE.Vector3();
+const clock = new THREE.Clock();
+let elapsed = 0;
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  elapsed += dt;
+  pb.advance(dt);
+  if (matchActive && pb.needMore()) {
+    pb.pending = true;
+    send({ type: 'pull', n: 120 });
+  }
+
+  const T = pb.T;
+  const s = pb.started ? pb.sample(T) : null;
+  const sp = sports[builtSport];
+  const playerPos = [new THREE.Vector3(-3, 0, 0), new THREE.Vector3(3, 0, 0)];
+  if (s && sp && figures.length) {
+    v3(s.b[0], s.b[1], s.b[2], tmpBall);
+    v3(s.bv[0], s.bv[1], s.bv[2], tmpVel);
+    for (const i of [0, 1]) {
+      const p = s.p[i];
+      v3(p[0], p[1], p[2], playerPos[i]);
+    }
+    for (const i of [0, 1]) {
+      const p = s.p[i];
+      const opp = playerPos[1 - i];
+      const rally = s.ph === 1 || s.ph === 2;
+      const look = rally ? tmpBall.clone() : opp.clone();
+      // don't spin round to watch a ball that has already gone past
+      if (rally && (tmpBall.x - playerPos[i].x) * (i === 0 ? 1 : -1) < -0.5) look.copy(opp);
+      figures[i].update(dt, playerPos[i], new THREE.Vector2(p[3], p[4]), look, swingFor(i, T));
+    }
+
+    // trail since the last serve
+    const tServe = pb.lastBefore('serve', T)?.t ?? -Infinity;
+    const trail: THREE.Vector3[] = [];
+    if (s.ph !== 0) {
+      for (let k = 0; k < 36; k++) {
+        const tk = T - k * 0.018;
+        if (tk < tServe || tk < pb.oldest) break;
+        const sk = pb.sample(tk);
+        if (sk) trail.push(v3(sk.b[0], sk.b[1], sk.b[2]));
+      }
+    }
+    const flying = s.ph === 1 && tmpVel.length() > 2;
+    const pred = flying ? v3(s.pred[0], s.pred[1], 0) : null;
+    ball.update(tmpBall, tmpVel, trail, pred, elapsed);
+    const marks = pb
+      .between(T - 3, T)
+      .filter((e) => e.type === 'bounce')
+      .slice(-14)
+      .map((e) => ({ pos: v3(e.pos[0], e.pos[1], 0), age: T - e.t, inside: (e as { in: boolean }).in }));
+    ball.setMarks(marks);
+
+    renderScore(T);
+    renderBanner(T);
+  }
+
+  if (sp && dims) rig.update(dt, { sport: sp, dims, players: playerPos, ball: tmpBall });
+  renderLabels(T, playerPos);
+
+  if (!scrubbing && pb.started) {
+    scrub.min = String(pb.oldest);
+    scrub.max = String(pb.newest);
+    scrub.value = String(T);
+  }
+  if (pb.started) {
+    const secs = Math.max(0, T - matchStart);
+    $('clock').textContent = `${Math.floor(secs / 60)}:${(secs % 60).toFixed(1).padStart(4, '0')}`;
+  }
+
+  ink.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+connect();
+requestAnimationFrame(frame);

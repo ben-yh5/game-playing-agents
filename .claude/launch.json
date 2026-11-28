@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "sim-server",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "python", "-m", "server.app"],
+      "port": 8777
+    },
+    {
+      "name": "viewer",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["--prefix", "viewer", "run", "dev"],
+      "port": 5173
+    }
+  ]
+}

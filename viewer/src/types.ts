@@ -1,0 +1,68 @@
+// Shapes of the messages sent by server/app.py.
+
+export interface SportConsts {
+  name: string;
+  half: number;
+  hw: number;
+  net_center: number;
+  net_post: number;
+  post_y: number;
+  serve_near: number;
+  serve_far: number;
+  ball_r: number;
+  reach_z: number;
+  reach_r: number;
+  x_back: number;
+  y_side: number;
+}
+
+export interface Frame {
+  t: number;
+  b: number[];        // ball xyz (sim frame)
+  bv: number[];
+  bs: number[];
+  ph: number;         // 0 serve, 1 rally, 2 point over, 3 fault pause
+  p: number[][];      // per player [x, y, z, vx, vy, swing]
+  pred: number[];     // predicted landing x, y, seconds
+}
+
+export interface Score {
+  points: string[];
+  games: number[];
+  sets: number[] | null;
+  server: number;
+  winner: number | null;
+  tiebreak?: boolean;
+}
+
+export type Ev =
+  | { type: 'hit'; t: number; player: number; serve: boolean; speed: number; pos: number[]; landing: number[]; kind: string }
+  | { type: 'bounce'; t: number; pos: number[]; in: boolean }
+  | { type: 'net' | 'cord' | 'fault' | 'let'; t: number; pos: number[] }
+  | { type: 'point'; t: number; winner: number; reason: string; score: Score }
+  | { type: 'match_over'; t: number; winner: number }
+  | { type: 'serve'; t: number; server: number; side: number; attempt: number };
+
+export interface Metric {
+  update: number;
+  steps: number;
+  wall: number;
+  sps: number;
+  points: number;
+  win_rate: number;
+  win_rate_scripted?: number | null;
+  hits_per_point: number;
+  point_len: number;
+  reasons: Record<string, number>;
+  entropy: number;
+  pi_loss: number;
+  vf_loss: number;
+  pool_size: number;
+}
+
+export interface Run {
+  name: string;
+  sport: string;
+  meta: Record<string, unknown>;
+  metrics: Metric[];
+}

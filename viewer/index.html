@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Rally Lab</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/style.css" />
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+    <div id="labels"></div>
+    <div id="banner"></div>
+
+    <div class="panel" id="score"></div>
+
+    <div class="panel" id="match">
+      <label>Sport <select id="sport"></select></label>
+      <label><i class="chip c0"></i>Coral <select id="agent0"></select></label>
+      <label><i class="chip c1"></i>Blue <select id="agent1"></select></label>
+      <button id="newMatch">New match</button>
+    </div>
+
+    <div class="panel" id="bar">
+      <button id="play" title="Play / pause (space)">❚❚</button>
+      <div class="speeds" id="speeds"></div>
+      <input id="scrub" type="range" min="0" max="1" step="0.001" value="0" title="Scrub (← →)" />
+      <span id="clock">0.0s</span>
+      <button id="live" title="Jump to the newest simulated frame">Latest</button>
+      <span class="sep"></span>
+      <div class="cams" id="cams"></div>
+      <span class="sep"></span>
+      <label class="toggle"><input type="checkbox" id="bigBall" checked />Big ball</label>
+      <label class="toggle"><input type="checkbox" id="trail" checked />Trail</label>
+      <button id="dashBtn">Training ▸</button>
+    </div>
+
+    <div class="panel" id="help">
+      <b>Camera</b> 1–6 presets · 0 free · WASD fly · Q/E down/up · drag to look · scroll = fly speed · shift = fast<br />
+      <b>Playback</b> space pause · ← → scrub 3 s
+    </div>
+
+    <aside class="panel" id="dash">
+      <div class="dash-head"><b>Training runs</b><button id="dashRefresh">Refresh</button><button id="dashClose">✕</button></div>
+      <div id="runs"></div>
+    </aside>
+
+    <div id="loading"><div class="panel"><b id="loadingText">Connecting…</b><div class="sub" id="loadingSub"></div></div></div>
+    <div id="toast"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

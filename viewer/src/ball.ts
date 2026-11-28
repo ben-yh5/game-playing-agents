@@ -1,0 +1,120 @@
+// Ball / shuttlecock, flight trail, predicted-landing marker and fading bounce marks.
+import * as THREE from 'three';
+import { Line2 } from 'three/examples/jsm/lines/Line2.js';
+import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { C, noOutline, shadows, toon } from './look';
+
+const UP = new THREE.Vector3(0, 1, 0);
+const TRAIL_N = 36;
+
+export class BallView {
+  group = new THREE.Group();
+  private tennis: THREE.Mesh;
+  private shuttle = new THREE.Group();
+  private trail: Line2;
+  private trailGeo = new LineGeometry();
+  trailMat: LineMaterial;
+  private marker = new THREE.Group();
+  private marks: THREE.Mesh[] = [];
+  private sport = 'badminton';
+  big = true;
+  showTrail = true;
+
+  constructor() {
+    this.tennis = new THREE.Mesh(new THREE.SphereGeometry(0.0335, 16, 12), toon(C.ball));
+    shadows(this.tennis, true, false);
+
+    const cork = new THREE.Mesh(new THREE.SphereGeometry(0.0135, 12, 8, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2), toon(C.cork));
+    const skirt = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.013, 0.07, 14, 1, true), toon(C.shuttle));
+    skirt.position.y = 0.035;
+    (skirt.material as THREE.Material).side = THREE.DoubleSide;
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.034, 0.003, 4, 16), toon(C.ink));
+    rim.rotation.x = Math.PI / 2;
+    rim.position.y = 0.07;
+    this.shuttle.add(cork, skirt, rim);
+    shadows(this.shuttle, true, false);
+
+    this.trailMat = new LineMaterial({ color: C.ink, linewidth: 2.2, transparent: true, opacity: 0.45, depthWrite: false });
+    this.trailGeo.setPositions(new Array(TRAIL_N * 3).fill(0));
+    this.trail = new Line2(this.trailGeo, this.trailMat);
+    this.trail.frustumCulled = false;
+    noOutline(this.trail);
+
+    const ringMat = new THREE.MeshBasicMaterial({ color: C.ink, transparent: true, opacity: 0.55, depthWrite: false });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.2, 0.25, 32), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    const cross1 = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.03), ringMat);
+    cross1.rotation.x = -Math.PI / 2;
+    const cross2 = cross1.clone();
+    cross2.rotation.z = Math.PI / 2;
+    this.marker.add(ring, cross1, cross2);
+    noOutline(this.marker);
+
+    for (let i = 0; i < 14; i++) {
+      const m = new THREE.Mesh(
+        new THREE.CircleGeometry(0.12, 20),
+        new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0, depthWrite: false }),
+      );
+      m.rotation.x = -Math.PI / 2;
+      m.scale.set(1.6, 1, 1);
+      m.visible = false;
+      noOutline(m);
+      this.marks.push(m);
+      this.group.add(m);
+    }
+    this.group.add(this.tennis, this.shuttle, this.trail, this.marker);
+  }
+
+  setSport(name: string) {
+    this.sport = name;
+    this.tennis.visible = name === 'tennis';
+    this.shuttle.visible = name !== 'tennis';
+  }
+
+  setResolution(w: number, h: number) {
+    this.trailMat.resolution.set(w, h);
+  }
+
+  /** pos/vel in three coords; trail newest-first; pred = landing (three) or null. */
+  update(pos: THREE.Vector3, vel: THREE.Vector3, trail: THREE.Vector3[], pred: THREE.Vector3 | null, time: number) {
+    const s = this.big ? 2 : 1;
+    const obj = this.sport === 'tennis' ? this.tennis : this.shuttle;
+    obj.position.copy(pos);
+    obj.scale.setScalar(s);
+    if (this.sport !== 'tennis') {
+      // cork leads: skirt (+Y) points opposite the velocity
+      if (vel.lengthSq() > 0.05) this.shuttle.quaternion.setFromUnitVectors(UP, vel.clone().normalize().negate());
+      else this.shuttle.quaternion.identity();
+    }
+
+    this.trail.visible = this.showTrail && trail.length > 2;
+    if (this.trail.visible) {
+      const arr: number[] = [];
+      for (let i = 0; i < TRAIL_N; i++) {
+        const p = trail[Math.min(i, trail.length - 1)];
+        arr.push(p.x, p.y, p.z);
+      }
+      this.trailGeo.setPositions(arr);
+    }
+
+    this.marker.visible = !!pred;
+    if (pred) {
+      this.marker.position.set(pred.x, 0.012, pred.z);
+      this.marker.scale.setScalar(1 + 0.12 * Math.sin(time * 8));
+    }
+  }
+
+  /** marks: [three pos, age seconds, in] */
+  setMarks(marks: { pos: THREE.Vector3; age: number; inside: boolean }[]) {
+    this.marks.forEach((m, i) => {
+      const k = marks[i];
+      m.visible = !!k;
+      if (!k) return;
+      m.position.set(k.pos.x, 0.008 + i * 0.0004, k.pos.z);
+      const mat = m.material as THREE.MeshBasicMaterial;
+      mat.color.set(k.inside ? '#fffdf2' : '#e0634f');
+      mat.opacity = 0.85 * Math.max(0, 1 - k.age / 3);
+    });
+  }
+}
