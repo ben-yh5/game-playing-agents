@@ -23,13 +23,26 @@ action:
   4    launch speed      5 elevation (arc)
   6,7  pass direction; a shot is aimed at the rim, 6 turns it by up to 0.1 rad
 A free ball in a player's hands reach is caught automatically (passes, rebounds, loose balls).
+
+Bodies (State.body, (2N, 3): height, arm span, hand; see sim/traits.py). The sport constants
+are for the default body, which plays exactly as without bodies. Height scales every reach
+and contact height (soccer: the head, the keeper's hands, the ball/body contact; volleyball:
+the reach sphere, block and serve contact; basketball: the release and hold height, the
+block, catch and steal heights); arm span adds ARM_FRAC x (span - H_REF) to every reach
+radius (kick, catch, volleyball contact, block width, steal, block). Jumping is the same for
+everyone. The hand (+1 right, -1 left, 0 none) picks the strong side: the kicking foot
+(soccer: a low ball on the weak-foot side of the kick direction), the hitting arm (volleyball:
+a jumping hit on the other side; the serve is tossed in front of the hitting shoulder) and the
+dribbling hand (basketball; a pass across to the weak side). A weak-side contact adds WEAK
+to the touch difficulty, like a racket backhand.
 """
 from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 
-from . import env
+from . import env, traits as tr
 from .team_sports import TeamSport
 
 G, DT, SUBSTEPS, DECISION_DT, FRAME_EVERY = env.G, env.DT, env.SUBSTEPS, env.DECISION_DT, env.FRAME_EVERY
@@ -50,6 +63,9 @@ JUMP_CARRY = 0.35       # share of the run-up speed kept at take-off (the rest g
 BLOCK_P = 0.5           # basketball: a block attempt with the ball in reach gets a hand on it
 PRED_DT = 0.05
 PRED_STEPS = 60
+WEAK = 0.3              # extra touch difficulty on the weak side (foot, hitting arm, hand)
+TOSS_SIDE = 0.2         # volleyball: the serve is held/tossed this far toward the hitting shoulder
+OBS_TRAITS = True       # observe(traits=True): + own body, teammates' and opponents' heights
 
 # phases: SET = kick-off or serve about to happen, PLAY, OVER = point/goal/half decided
 SET, PLAY, OVER = 0, 1, 2
@@ -101,6 +117,7 @@ class State(NamedTuple):
     rim_hit: jax.Array        # the rim was touched since the last control: the shot clock is off
     bb_hold: jax.Array        # the holder holds the ball (False: dribbling)
     ot_base: jax.Array        # (2,) score when overtime began
+    body: jax.Array           # (P, 3) height, arm span, hand (+1 right, -1 left, 0 none)
 
 
 class Events(NamedTuple):
@@ -149,8 +166,31 @@ def point_value(sp: TeamSport, st: State):
     return jnp.where(st.reason == R_TWO, 2, 1)
 
 
-def obs_dim(sp: TeamSport):
-    return 9 + 12 + 6 * (n_players(sp) - 1) + N_GAME
+def obs_dim(sp: TeamSport, traits: bool = False):
+    return 9 + 12 + 6 * (n_players(sp) - 1) + N_GAME + ((3 + n_players(sp) - 1) if traits else 0)
+
+
+def scale(body):
+    """(P,) height relative to the reference body: every reach/contact height scales with it."""
+    return body[:, 0] / tr.H_REF
+
+
+def arm(body):
+    """(P,) extra reach radius from a longer arm span (0 for the default body)."""
+    return tr.ARM_FRAC * (body[:, 1] - tr.H_REF)
+
+
+def with_bodies(sp: TeamSport, st: State, bodies) -> State:
+    """Give the players bodies ((2N, 3): team 0's players then team 1's), at a restart: a ball
+    waiting in a server's or handler's hands moves to where that body holds it."""
+    st = st._replace(body=jnp.asarray(bodies, jnp.float32))
+    if sp.kind == "volleyball":
+        st = st._replace(ball_pos=_serve_spot(sp, st, st.server))
+    if sp.kind == "basketball":
+        h = jnp.clip(st.holder, 0)
+        spot = _bb_hold_spot(sp, st.p_pos[h], jnp.array([sp.basket_x, 0.0]) - st.p_pos[h], st.p_z[h], scale(st.body)[h])
+        st = st._replace(ball_pos=jnp.where(st.holder >= 0, spot, st.ball_pos))
+    return _update_pred(sp, st)
 
 
 # ---------------------------------------------------------------------------
@@ -307,13 +347,21 @@ def _bb_place(sp: TeamSport, st: State, team, inbound) -> State:
         reason=jnp.int32(R_NONE), shot_clock=jnp.float32(sp.shot_clock), poss=jnp.int32(team),
         clear=jnp.asarray(inbound), shot_live=jnp.array(False), shot_val=jnp.int32(0), rim_hit=jnp.array(False),
         bb_hold=jnp.array(True), ball_vel=jnp.zeros(3))
-    return st._replace(ball_pos=_bb_hold_spot(sp, pos[h], basket - pos[h], 0.0))
+    return st._replace(ball_pos=_bb_hold_spot(sp, pos[h], basket - pos[h], 0.0, scale(st.body)[h]))
 
 
-def _bb_hold_spot(sp: TeamSport, pos, fwd, z):
-    """Where a held ball sits: in front of the chest, or overhead in a jump (z > 0)."""
+def _bb_hold_spot(sp: TeamSport, pos, fwd, z, s=1.0):
+    """Where a held ball sits: in front of the chest, or overhead in a jump (z > 0); s: height scale."""
     f = fwd / (jnp.linalg.norm(fwd) + 1e-9)
-    return jnp.array([pos[0] + 0.3 * f[0], pos[1] + 0.3 * f[1], 1.2 + z + 0.9 * jnp.clip(z / 0.15, 0.0, 1.0)])
+    return jnp.array([pos[0] + 0.3 * f[0], pos[1] + 0.3 * f[1], 1.2 * s + z + 0.9 * s * jnp.clip(z / 0.15, 0.0, 1.0)])
+
+
+def _serve_spot(sp: TeamSport, st: State, srv):
+    """Volleyball: the ball in server srv's hand, in front of the hitting shoulder, at contact height."""
+    mt = M[srv // sp.n]
+    ys = jnp.where(srv % sp.n == 0, 1.5, -1.5)
+    return jnp.array([(-(sp.half + sp.serve_back) + 0.35) * mt, ys * mt - TOSS_SIDE * st.body[srv, 2] * mt,
+                      sp.serve_z * scale(st.body)[srv]])
 
 
 def place(sp: TeamSport, st: State, team, server=0) -> State:
@@ -335,9 +383,8 @@ def place(sp: TeamSport, st: State, team, server=0) -> State:
         recv = jnp.stack([jnp.array([-5.5, 2.0 - 4.0 * k / max(N - 1, 1)]) for k in range(N)])
         own0 = jnp.where(team == 0, serving, recv)
         own1 = jnp.where(team == 1, serving, recv)
-        mt = M[team]
-        ball = jnp.array([(-(sp.half + sp.serve_back) + 0.35) * mt, ys * mt, sp.serve_z])
         srv = team * N + server
+        ball = _serve_spot(sp, st, srv)
     P = n_players(sp)
     zp = jnp.zeros(P)
     return st._replace(
@@ -362,7 +409,7 @@ def init_state(sp: TeamSport, key, team=0) -> State:
         winner=jnp.int32(-1), reason=jnp.int32(R_NONE), point_idx=jnp.int32(0), pred=z(3), key=key,
         shot_clock=jnp.float32(sp.shot_clock), poss=jnp.int32(-1), clear=jnp.array(False),
         shot_live=jnp.array(False), shot_val=jnp.int32(0), rim_hit=jnp.array(False), bb_hold=jnp.array(False),
-        ot_base=jnp.zeros(2, jnp.int32),
+        ot_base=jnp.zeros(2, jnp.int32), body=jnp.asarray(np.tile(tr.DEFAULT, (P, 1))),
     )
     return _update_pred(sp, place(sp, st, team, 0))
 
@@ -464,6 +511,7 @@ def substep(sp: TeamSport, st: State, act, key):
     held = st.holder >= 0
     k_touch, k_block, k_rel, k_steal = jax.random.split(key, 4)
     zero3 = jnp.zeros(3)
+    hs, ar, hand = scale(st.body), arm(st.body), st.body[:, 2]
 
     # --- players
     p_touch = st.p_touch + DT
@@ -513,44 +561,56 @@ def substep(sp: TeamSport, st: State, act, key):
     zP = jnp.zeros(P, bool)
     if soccer:
         free = play & ~held
-        kick = free & ready & trig & (p_recover <= 0) & (hd < sp.reach_r) & (ball[2] < sp.reach_z + p_z)
+        kick = free & ready & trig & (p_recover <= 0) & (hd < sp.reach_r + ar) & (ball[2] < sp.reach_z * hs + p_z)
         tackle = free & ready & lunging & (hd < sp.tackle_r) & (ball[2] < 0.5)
         own_ball = ball[None, :2] * m[:, None]
         own_feet = p_pos * m[:, None]
         in_box = lambda q: (q[:, 0] <= -sp.half + sp.box_x) & (jnp.abs(q[:, 1]) <= sp.box_y)
-        d_catch = jnp.linalg.norm(ball[None] - jnp.concatenate([p_pos, (1.0 + p_z)[:, None]], 1), axis=1)
+        d_catch = jnp.linalg.norm(ball[None] - jnp.concatenate([p_pos, (1.0 * hs + p_z)[:, None]], 1), axis=1)
         catch = (free & ready & trig & keeper & (p_recover <= 0) & in_box(own_feet) & in_box(own_ball)
-                 & (d_catch < sp.catch_r) & (ball[2] < 2.4))
+                 & (d_catch < sp.catch_r + ar) & (ball[2] < 2.4 * hs))
         # challenging a dribbler who has the ball under control only sometimes wins it
         lt = jnp.clip(st.last_touch, 0)
         shielded = ((st.last_touch >= 0) & (team != team[lt]) & (st.p_touch[lt] < SHIELD_T)
-                    & (hd[lt] < sp.reach_r + 0.25))
+                    & (hd[lt] < sp.reach_r + ar[lt] + 0.25))
         won = jax.random.uniform(k_steal, (P,)) < jnp.where(tackle & ~kick, STEAL_TACKLE, STEAL_KICK)
         failed = (kick | tackle) & ~catch & shielded & ~won
         p_touch = jnp.where(failed, 0.0, p_touch)
         cand = (kick | tackle | catch) & ~failed
         dist_c = jnp.where(catch, d_catch, hd)
-        reach = jnp.where(tackle & ~kick, sp.tackle_r, jnp.where(catch, sp.catch_r, sp.reach_r))
+        reach = jnp.where(tackle & ~kick, sp.tackle_r, jnp.where(catch, sp.catch_r + ar, sp.reach_r + ar))
         blk = zP
     else:
-        centre = jnp.concatenate([p_pos, (sp.reach_z + p_z)[:, None]], 1)
+        centre = jnp.concatenate([p_pos, (sp.reach_z * hs + p_z)[:, None]], 1)
         dist_c = jnp.linalg.norm(ball[None] - centre, axis=1)
         own_side = ball[0] * m <= sp.ball_r
-        cand = play & ready & trig & (dist_c < sp.reach_r) & own_side
-        reach = jnp.full(P, sp.reach_r)
+        cand = play & ready & trig & (dist_c < sp.reach_r + ar) & own_side
+        reach = sp.reach_r + ar
         catch = tackle = zP
         # block: airborne at the net with the hands where the opponents' ball is coming through
         prev_team = jnp.where(st.last_touch >= 0, team[jnp.clip(st.last_touch, 0)], -1)
         bx = ball[0] * m
         blk = (play & ready & (p_z > 0.1) & (p_pos[:, 0] * m > -0.9) & (bx > -0.35) & (bx < 0.15)
-               & (jnp.abs(ball[1] - p_pos[:, 1]) < 0.55) & (ball[2] > sp.net_h - 0.15)
-               & (ball[2] < p_z + sp.block_top) & (bvel[0] * m < 0) & (prev_team != team))
+               & (jnp.abs(ball[1] - p_pos[:, 1]) < 0.55 + ar) & (ball[2] > sp.net_h - 0.15)
+               & (ball[2] < p_z + sp.block_top * hs) & (bvel[0] * m < 0) & (prev_team != team))
     any_t = cand.any()
     who = jnp.argmin(jnp.where(cand, dist_c, 1e9))
     vmin, vmax, emin, emax = touch_range(sp, ball[2], p_z[who] > 0.05)
     if soccer:
         vmax = jnp.where(tackle[who] & ~kick[who], TACKLE_VMAX, vmax)
-    diff = 0.5 * (dist_c[who] / reach[who]) ** 2 + jnp.clip(rel_speed[who] / 25.0, 0.0, 1.0)
+    # weak side: soccer, a low ball on the weak-foot side of the kick direction; volleyball, a
+    # jumping (one-armed) hit with the ball on the far side from the hitting arm
+    if soccer:
+        az = jnp.arctan2(act[who, 7], act[who, 6])
+        r = (ball[:2] - p_pos[who]) * m[who]                  # team frame, like the kick direction
+        left = jnp.cos(az) * r[1] - jnp.sin(az) * r[0]       # > 0: the ball is left of the kick line
+        weak = kick[who] & (ball[2] < 1.0) & (hand[who] * left > 0.1)
+    else:
+        strong = (ball[1] - p_pos[who, 1]) * (-m[who] * hand[who])
+        weak = (p_z[who] > 0.05) & (strong < -0.1)
+    weak = weak & (hand[who] != 0)
+    diff = (0.5 * (dist_c[who] / reach[who]) ** 2 + jnp.clip(rel_speed[who] / 25.0, 0.0, 1.0)
+            + jnp.where(weak, WEAK, 0.0))
     t_vel, t_speed = launch(sp, act[who], m[who], vmin, vmax, emin, emax, diff, k_touch)
 
     touch_ev = zP
@@ -606,8 +666,8 @@ def substep(sp: TeamSport, st: State, act, key):
         phase = jnp.where(do_serve, PLAY, phase)
         phase_t = jnp.where(do_serve, 0.0, phase_t)
         # until the serve the ball rises and falls with a jumping server
-        ball_pos = jnp.where(setp & ~do_serve, ball.at[2].set(sp.serve_z + p_z[s]), ball)
-        ball_pos = jnp.where(do_serve, ball.at[2].set(sp.serve_z + p_z[s]), ball_pos)
+        ball_pos = jnp.where(setp & ~do_serve, ball.at[2].set(sp.serve_z * hs[s] + p_z[s]), ball)
+        ball_pos = jnp.where(do_serve, ball.at[2].set(sp.serve_z * hs[s] + p_z[s]), ball_pos)
     last_touch = jnp.where(contact, toucher, last_touch)
     p_touch = jnp.where(contact & (idx == toucher), 0.0, p_touch)
     touch_ev = contact & (idx == toucher)
@@ -631,7 +691,8 @@ def substep(sp: TeamSport, st: State, act, key):
             hj = jnp.linalg.norm(dj)
             nj = dj / (hj + 1e-9)
             vn = jnp.dot(v_n[:2] - p_vel[j], nj)
-            c = flying & (hj < sp.p_r + sp.ball_r) & (p_n[2] < sp.body_h + p_z[j]) & (vn < 0) & (p_touch[j] > 0.15)
+            c = (flying & (hj < sp.p_r + sp.ball_r) & (p_n[2] < sp.body_h * hs[j] + p_z[j]) & (vn < 0)
+                 & (p_touch[j] > 0.15))
             v_n = jnp.where(c, v_n.at[:2].add(-(1.0 + sp.e_body) * vn * nj), v_n)
             p_n = jnp.where(c, p_n.at[:2].set(p_pos[j] + nj * (sp.p_r + sp.ball_r)), p_n)
         p_n, v_n, post = _posts(sp, p_n, v_n)
@@ -773,6 +834,7 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     setp = st.phase == SET
     k_shot, k_pass, k_steal, k_block = jax.random.split(key, 4)
     basket = jnp.array([sp.basket_x, 0.0])
+    hs, ar, hand = scale(st.body), arm(st.body), st.body[:, 2]
     f = lambda x: (jnp.clip(x, -1.0, 1.0) + 1.0) * 0.5
 
     # --- players
@@ -810,7 +872,7 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     bb_hold = jnp.where(start_drib, False, jnp.where(pick, True, st.bb_hold))
 
     opp_h = team != team[hc]
-    contact = jnp.array([p_pos[hc, 0], p_pos[hc, 1], p_z[hc] + jnp.where(shoot, sp.shot_z, 1.3)])
+    contact = jnp.array([p_pos[hc, 0], p_pos[hc, 1], p_z[hc] + jnp.where(shoot, sp.shot_z, 1.3) * hs[hc]])
     own_v = jnp.array([p_vel[hc, 0], p_vel[hc, 1], p_vz[hc]])
     # shot: speed and arc from the action, aimed at the rim, noise from the situation
     d_rim = jnp.linalg.norm(basket - contact[:2])
@@ -822,8 +884,12 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     s_az = (jnp.arctan2(basket[1] - contact[1], basket[0] - contact[0]) + 0.1 * jnp.clip(a[6], -1.0, 1.0)
             + sig_az * nz[1])
     s_vel = s_speed * jnp.array([jnp.cos(s_el) * jnp.cos(s_az), jnp.cos(s_el) * jnp.sin(s_az), jnp.sin(s_el)])
+    # a pass thrown across to the weak-hand side (from the handler's facing) is a little less accurate
+    face = _unit2(jnp.where(jnp.linalg.norm(p_vel[hc]) > 0.5, p_vel[hc], basket - p_pos[hc]))
+    pdir = jnp.array([jnp.cos(jnp.arctan2(a[7], a[6])), jnp.sin(jnp.arctan2(a[7], a[6]))])
+    weak_pass = (hand[hc] != 0) & (hand[hc] * jnp.dot(pdir, jnp.array([face[1], -face[0]])) < -0.7)
     p_vel3, p_speed = launch(sp, a, 1.0, sp.touch_vmin, sp.touch_vmax_low, sp.elev_min, sp.elev_max,
-                             0.5 * press, k_pass)
+                             0.5 * press + jnp.where(weak_pass, WEAK, 0.0), k_pass)
     # a shooter allows for his own drift (it costs accuracy instead: shot_noise); a pass carries it
     r_vel = jnp.where(shoot, s_vel, p_vel3 + own_v)
     r_speed = jnp.where(shoot, s_speed, p_speed)
@@ -832,16 +898,16 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     # --- defence: steal from the handler, block a rising shot
     trig = act[:, 3] > 0
     d_ball = jnp.linalg.norm(ball[None, :2] - p_pos, axis=1)
-    try_steal = (held & play & ~rel & trig & opp_h & (p_recover <= 0) & (d_ball < sp.steal_r)
-                 & (ball[2] < 1.7 + p_z))
+    try_steal = (held & play & ~rel & trig & opp_h & (p_recover <= 0) & (d_ball < sp.steal_r + ar)
+                 & (ball[2] < 1.7 * hs + p_z))
     won = try_steal & (jax.random.uniform(k_steal, (P,)) < jnp.where(st.bb_hold, sp.steal_hold, sp.steal_dribble))
     stole = won.any()
     stealer = jnp.argmin(jnp.where(won, d_ball, 1e9))
     free = ~held & play
-    hands = jnp.concatenate([p_pos, (p_z + sp.reach_z)[:, None]], 1)
+    hands = jnp.concatenate([p_pos, (p_z + sp.reach_z * hs)[:, None]], 1)
     d_hands = jnp.linalg.norm(ball[None] - hands, axis=1)
     try_block = (free & trig & st.shot_live & (team != st.poss) & (bvel[2] > 0) & (p_recover <= 0)
-                 & (d_hands < sp.reach_r))
+                 & (d_hands < sp.reach_r + ar))
     ub = jax.random.uniform(k_block, (P + 3,))
     swat = try_block & (ub[:P] < BLOCK_P)
     blocked = swat.any()
@@ -856,7 +922,7 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     # after it has touched something or comes down below the rim (no goaltending)
     catchable = free & (~st.shot_live | ((bvel[2] < 0) & (ball[2] < sp.rim_z - 0.25)))
     rel_v = jnp.linalg.norm(bvel[None] - jnp.concatenate([p_vel, p_vz[:, None]], 1), axis=1)
-    can = (catchable & ready & (d_ball < sp.catch_r) & (ball[2] > 0.15) & (ball[2] < p_z + sp.catch_top)
+    can = (catchable & ready & (d_ball < sp.catch_r + ar) & (ball[2] > 0.15) & (ball[2] < p_z + sp.catch_top * hs)
            & (rel_v < 15.0))
     caught = can.any() & ~blocked
     catcher = jnp.argmin(jnp.where(can, d_ball, 1e9))
@@ -887,8 +953,9 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     hn = jnp.clip(holder, 0)
     fwd = jnp.where(jnp.linalg.norm(p_vel[hn]) > 0.5, p_vel[hn], basket - p_pos[hn])
     fu = _unit2(fwd)
-    hold_pos = _bb_hold_spot(sp, p_pos[hn], fu, p_z[hn])
-    drib_xy = p_pos[hn] + 0.25 * fu + 0.3 * jnp.array([fu[1], -fu[0]])     # by the right hand
+    hold_pos = _bb_hold_spot(sp, p_pos[hn], fu, p_z[hn], hs[hn])
+    side = jnp.where(hand[hn] < 0, -1.0, 1.0)                              # the dribbling hand
+    drib_xy = p_pos[hn] + 0.25 * fu + 0.3 * side * jnp.array([fu[1], -fu[0]])
     dz, dvz = ball[2], bvel[2]
     dz, dvz = jnp.where(start_drib, sp.hand_z, dz), jnp.where(start_drib, -sp.push_v, dvz)
     dvz = dvz - G * DT
@@ -915,7 +982,8 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
         hj = jnp.linalg.norm(dj)
         nj = dj / (hj + 1e-9)
         vn = jnp.dot(v_n[:2] - p_vel[j], nj)
-        c = flying & (hj < sp.p_r + sp.ball_r) & (p_n[2] < sp.body_h + p_z[j]) & (vn < 0) & (p_touch[j] > 0.15)
+        c = (flying & (hj < sp.p_r + sp.ball_r) & (p_n[2] < sp.body_h * hs[j] + p_z[j]) & (vn < 0)
+             & (p_touch[j] > 0.15))
         v_n = jnp.where(c, v_n.at[:2].add(-(1.0 + sp.e_body) * vn * nj), v_n)
         p_n = jnp.where(c, p_n.at[:2].set(p_pos[j] + nj * (sp.p_r + sp.ball_r)), p_n)
     p_n, v_n, rim, rim_knock = _rim(sp, p_n, v_n)
@@ -1013,8 +1081,8 @@ def rewards(sp: TeamSport, st: State, ev: Events):
 # ---------------------------------------------------------------------------
 # observations
 
-def observe(sp: TeamSport, st: State):
-    """(2N, obs_dim) observations, each in the player's team frame (attacking +x).
+def observe(sp: TeamSport, st: State, traits: bool = False):
+    """(2N, obs_dim(sp, traits)) observations, each in the player's team frame (attacking +x).
 
     Layout: self (9), ball (12), teammates then opponents (6 each, each group sorted by
     distance to this player, so the order of player indices does not matter), game (10).
@@ -1026,7 +1094,10 @@ def observe(sp: TeamSport, st: State):
     Basketball: the frame is the world frame for both teams (one basket, at (basket_x, 0)),
     the keeper flag is "has the ball", and the game block is: restart pending, our ball, I have
     it, point over, shot clock / 12, we must clear, they must clear, game clock / 600, score
-    difference / 10 (clipped to +-1), a shot is in the air."""
+    difference / 10 (clipped to +-1), a shot is in the air.
+    With traits, appended: own (height - H_REF) / 0.1, (span - H_REF) / 0.1, hand, then the
+    teammates' and the opponents' (height - H_REF) / 0.1 in the same distance order as their
+    blocks; volleyball's ball offset is then from this player's own reach centre."""
     N, P = sp.n, n_players(sp)
     L = sp.half
     team = teams(sp)
@@ -1042,16 +1113,20 @@ def observe(sp: TeamSport, st: State):
         pos, vel = st.p_pos * f2, st.p_vel * f2
         me = pos[i]
         b = st.ball_pos * f3
-        rel = b - jnp.array([me[0], me[1], (sp.reach_z if sp.kind == "volleyball" else 0.0) + st.p_z[i]])
+        rz = sp.reach_z * scale(st.body)[i] if traits else sp.reach_z
+        rel = b - jnp.array([me[0], me[1], (rz if sp.kind == "volleyball" else 0.0) + st.p_z[i]])
+        ht = (st.body[:, 0] - tr.H_REF) / 0.1
+
+        def order(js):
+            js = jnp.array(js, jnp.int32)
+            return js[jnp.argsort(jnp.linalg.norm(pos[js] - me, axis=1))]
 
         def group(js):
-            js = jnp.array(js, jnp.int32)
-            js = js[jnp.argsort(jnp.linalg.norm(pos[js] - me, axis=1))]
             return jnp.concatenate([(pos[js] - me) / L, vel[js] / sp.p_vmax, st.p_z[js][:, None],
                                     keeper[js][:, None]], axis=1).ravel()
 
-        mates = [j for j in range(T * N, T * N + N) if j != i]
-        opps = list(range((1 - T) * N, (1 - T) * N + N))
+        mates = order([j for j in range(T * N, T * N + N) if j != i])
+        opps = order(list(range((1 - T) * N, (1 - T) * N + N)))
         mine = lt_team == T
         if sp.kind == "soccer":
             game = [st.phase == SET, st.kick_team == T, st.phase == OVER, st.holder == i,
@@ -1074,5 +1149,6 @@ def observe(sp: TeamSport, st: State):
             st.pred[:2] * f2 / L, jnp.minimum(st.pred[2:3], 3.0) / 3.0,
             group(mates), group(opps),
             jnp.stack([jnp.asarray(g, jnp.float32) for g in game]),
+            *([ht[i:i + 1], (st.body[i, 1:2] - tr.H_REF) / 0.1, st.body[i, 2:3], ht[mates], ht[opps]] if traits else []),
         ]))
     return jnp.stack(out)
