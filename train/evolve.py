@@ -24,7 +24,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sim import env, scripted, team_env, team_scripted
+from sim import env, scripted, team_env, team_scripted, traits as tr
 from sim.sports import SPORTS
 from sim.team_sports import TEAM_SPORTS
 from train import networks as nets
@@ -49,11 +49,12 @@ class EvoConfig:
     sigma_spread: float = 0.5    # per-child spread of the mutation size (lognormal)
     crossover: float = 0.3       # chance a child mixes two parents (whole neurons at a time)
     hof_size: int = 10           # past champions the champion is measured against
+    traits: bool = True          # players have human bodies (height, arm span, hand) and see them
     eval_envs: int = 64
 
 
 # settings that can't change once a tournament has started
-FIXED = ("sport", "name", "seed", "hidden")
+FIXED = ("sport", "name", "seed", "hidden", "traits")
 DEFAULTS = {"soccer": (5, 3600), "volleyball": (11, 6000), "basketball": (21, 12000), "racket": (11, 4000)}
 
 
@@ -69,12 +70,19 @@ def with_defaults(cfg: EvoConfig):
 # ---------------------------------------------------------------------------
 # genomes: a population is a list of {"w": (P, a, b), "b": (P, b)} layers
 
-def obs_dim(sport):
-    return team_env.obs_dim(TEAM_SPORTS[sport]) if sport in TEAM_SPORTS else env.OBS_DIM
+def obs_dim(sport, traits=False):
+    if sport in TEAM_SPORTS:
+        sp = TEAM_SPORTS[sport]
+        return team_env.obs_dim(sp, traits) if hasattr(team_env, "OBS_TRAITS") else team_env.obs_dim(sp)
+    return env.OBS_DIM_TRAITS if traits else env.OBS_DIM
+
+
+def per_side(sport):
+    return TEAM_SPORTS[sport].n if sport in TEAM_SPORTS else 1
 
 
 def layer_sizes(cfg: EvoConfig):
-    return (obs_dim(cfg.sport), cfg.hidden, cfg.hidden, env.ACT_DIM)
+    return (obs_dim(cfg.sport, cfg.traits), cfg.hidden, cfg.hidden, env.ACT_DIM)
 
 
 def random_genomes(rng: np.random.Generator, n: int, cfg: EvoConfig):
@@ -128,9 +136,15 @@ def breed(rng: np.random.Generator, parents, rank_of, n: int, cfg: EvoConfig):
 # matches: batches of games, first to cfg.points (a basketball 2-pointer counts 2); side B may
 # be the scripted bot
 
-def _racket_parts(sp, n_envs):
+def _racket_parts(sp, n_envs, traits):
     step_v = jax.vmap(partial(env_step, sp))
-    obs_v = jax.vmap(partial(env.observe, sp))
+    obs_v = jax.vmap(partial(env.observe, sp, traits=traits))
+    replace_serve = jax.vmap(lambda s: env.next_point(sp, s._replace(point_idx=s.point_idx - 1)))
+
+    def reset(key, n, ba, bb):
+        st = reset_envs(sp, key, n)
+        # each side's body (k = 1 per side); re-place the serve for the server's height
+        return replace_serve(st._replace(body=jnp.stack([ba[:, 0], bb[:, 0]], axis=1)))
     act_v = jax.vmap(act)
     bot = jax.vmap(lambda s, k: scripted.action(sp, s, 1, k))
 
@@ -145,10 +159,10 @@ def _racket_parts(sp, n_envs):
         winner = jnp.where(info["won"], 0, jnp.where(info["point_end"] & ~draw, 1, -1))
         return st, info["point_end"], winner, info["reason"], info["hits"], jnp.ones(n_envs)
 
-    return partial(reset_envs, sp), actions, step, env.R_TIMEOUT
+    return reset, actions, step, env.R_TIMEOUT
 
 
-def _team_parts(sp, n_envs):
+def _team_parts(sp, n_envs, traits):
     N = sp.n
 
     def team_step(st, a):
@@ -159,13 +173,17 @@ def _team_parts(sp, n_envs):
                 team_env.point_value(sp, st2))
 
     step_v = jax.vmap(team_step)
-    obs_v = jax.vmap(partial(team_env.observe, sp))
+    obs_v = jax.vmap(partial(team_env.observe, sp, traits=traits) if hasattr(team_env, "OBS_TRAITS")
+                     else partial(team_env.observe, sp))
     side = jax.vmap(lambda g, o: jax.vmap(lambda x: act(g, x))(o))      # one genome drives a team
     bot = jax.vmap(lambda s, k: team_scripted.team_action(sp, s, 1, k))
 
-    def reset(key, n):
+    def reset(key, n, ba, bb):
         keys = jax.random.split(key, n)
-        return jax.vmap(lambda k, t: team_env.init_state(sp, k, t))(keys, jnp.arange(n) % 2)
+        st = jax.vmap(lambda k, t: team_env.init_state(sp, k, t))(keys, jnp.arange(n) % 2)
+        if hasattr(team_env, "with_bodies"):          # bodies of team 0's then team 1's players
+            st = jax.vmap(lambda s, b: team_env.with_bodies(sp, s, b))(st, jnp.concatenate([ba, bb], axis=1))
+        return st
 
     def actions(pa, pb, st, key, vs_bot):
         obs = obs_v(st)
@@ -178,14 +196,15 @@ def _team_parts(sp, n_envs):
 def make_runner(sport: str, n_envs: int, cfg: EvoConfig, vs_bot=False):
     team = sport in TEAM_SPORTS
     sp = TEAM_SPORTS[sport] if team else SPORTS[sport]
-    reset, actions, step, _ = (_team_parts if team else _racket_parts)(sp, n_envs)
+    reset, actions, step, _ = (_team_parts if team else _racket_parts)(sp, n_envs, cfg.traits)
     n_reasons = len(team_env.REASONS if team else env.REASONS)
     chunk = 50
 
     @jax.jit
-    def run(pa, pb, key):
+    def run(pa, pb, ba, bb, key):
+        """pa/pb: genomes per match; ba/bb: (n_envs, players per side, 3) bodies."""
         k_env, key = jax.random.split(key)
-        st = reset(k_env, n_envs)
+        st = reset(k_env, n_envs, ba, bb)
         zeros = jnp.zeros(n_envs)
         stats0 = {"points": zeros, "hits": zeros, "reasons": jnp.zeros((n_envs, n_reasons))}
 
@@ -257,6 +276,20 @@ def load_player(run_dir: Path, season: int, pid: int):
     return [{"w": jnp.asarray(l["w"][i]), "b": jnp.asarray(l["b"][i])} for l in load_population(run_dir, season)]
 
 
+def load_body(run_dir: Path, season: int, pid: int, k: int = 1):
+    """(k, 3) body of a saved player (the default body for tournaments without bodies)."""
+    meta = json.loads(season_path(run_dir, season, "json").read_text())
+    p = next(p for p in meta["players"] if p["id"] == pid)
+    return np.asarray(p.get("body", [tr.DEFAULT.tolist()] * k), np.float32)
+
+
+def new_bodies(rng, n, cfg):
+    k = per_side(cfg.sport)
+    if not cfg.traits:
+        return np.tile(tr.DEFAULT, (n, k, 1)).astype(np.float32)
+    return tr.sample(rng, n * k).reshape(n, k, 3)
+
+
 class Tournament:
     """Population state between seasons (everything needed to continue)."""
 
@@ -279,9 +312,13 @@ class Tournament:
             self.born = np.array([by_id[i]["born"] for i in order])
             self.parents = [by_id[i]["parents"] for i in order]
             self.roots = np.array([by_id[i]["lineage"] for i in order])
+            k = per_side(cfg.sport)
+            self.bodies = np.array([by_id[i].get("body", [tr.DEFAULT.tolist()] * k) for i in order], np.float32)
             self.rank = np.argsort([by_id[i]["rank"] for i in order])      # best first, population order
             with np.load(run_dir / "season1_sample.npz") as f:
                 self.season1 = [{"w": f[f"w{j}"], "b": f[f"b{j}"]} for j in range(len(f.files) // 2)]
+            b1 = run_dir / "season1_bodies.npy"
+            self.season1_bodies = np.load(b1) if b1.exists() else np.tile(tr.DEFAULT, (cfg.eval_envs, per_side(cfg.sport), 1))
         else:
             self.season, self.next_id = 0, cfg.pop
             self.rng = np.random.default_rng(cfg.seed)
@@ -291,9 +328,11 @@ class Tournament:
             self.born = np.zeros(cfg.pop, int)
             self.parents = [[-1, -1] for _ in range(cfg.pop)]
             self.roots = self.ids.copy()
+            self.bodies = new_bodies(self.rng, cfg.pop, cfg)
             self.rank = None
             self.hof = []
             self.season1 = None
+            self.season1_bodies = None
 
     def split(self, n=1):
         self.key, *ks = jax.random.split(self.key, n + 1)
@@ -316,6 +355,15 @@ class Tournament:
         self.parents = [self.parents[i] for i in keep] + kid_parents + [[-1, -1]] * n_new
         self.born = np.concatenate([self.born[keep], np.full(n_kids + n_new, self.season)])
         self.roots = np.concatenate([self.roots[keep], self.roots[keep][p1], new_ids[n_kids:]])
+        kb = self.bodies[keep]
+        if cfg.traits:      # children inherit their parents' bodies, with a little variation
+            k = kb.shape[1]
+            a = kb[p1].reshape(-1, 3)
+            b = kb[np.where(p2 >= 0, p2, p1)].reshape(-1, 3)
+            kid_bodies = tr.inherit(rng, a, b).reshape(n_kids, k, 3)
+        else:
+            kid_bodies = kb[p1]
+        self.bodies = np.concatenate([kb, kid_bodies, new_bodies(rng, n_new, cfg)]).astype(np.float32)
         self.ids = np.concatenate([self.ids[keep], new_ids])
 
     def save_state(self):
@@ -359,7 +407,8 @@ def play_seasons(cfg: EvoConfig, run_dir: Path, seasons: int, log=print):
         totals = {"points": 0.0, "hits": 0.0, "reasons": np.zeros(len(reasons))}
         for _ in range(cfg.rounds):
             a, b = swiss_pairs(t.rng, score)
-            sc, stats = jax.tree_util.tree_map(np.asarray, match(take(t.pop, a), take(t.pop, b), t.split()))
+            sc, stats = jax.tree_util.tree_map(np.asarray, match(take(t.pop, a), take(t.pop, b), t.bodies[a],
+                                                                 t.bodies[b], t.split()))
             res = np.sign(sc[:, 0] - sc[:, 1])
             score[a] += (res > 0) + 0.5 * (res == 0)
             score[b] += (res < 0) + 0.5 * (res == 0)
@@ -373,18 +422,27 @@ def play_seasons(cfg: EvoConfig, run_dir: Path, seasons: int, log=print):
         rank_of[t.rank] = np.arange(P)
         champ = t.rank[0]
         champ_one = [{"w": l["w"][champ], "b": l["b"][champ]} for l in t.pop]
+        k = per_side(cfg.sport)
+        champ_body = np.repeat(t.bodies[champ][None], n_e, 0)
+        bot_body = np.tile(tr.DEFAULT, (n_e, k, 1)).astype(np.float32)    # the bot always has the default body
 
         # yardsticks that don't evolve: the scripted bot, past champions, the season-1 players
-        bot_rate = share(vs_bot(tile(champ_one), None, t.split())[0])
+        bot_rate = share(vs_bot(tile(champ_one), None, champ_body, bot_body, t.split())[0])
         vs_hof = []
         for s_old, pid_old in t.hof[-cfg.hof_size:]:
             g_old = [{"w": np.asarray(l["w"]), "b": np.asarray(l["b"])} for l in load_player(run_dir, s_old, pid_old)]
-            vs_hof.append({"season": s_old, "id": int(pid_old), "win": share(vs_pop(tile(champ_one), tile(g_old), t.split())[0])})
+            b_old = np.repeat(load_body(run_dir, s_old, pid_old, k)[None], n_e, 0)
+            vs_hof.append({"season": s_old, "id": int(pid_old),
+                           "win": share(vs_pop(tile(champ_one), tile(g_old), champ_body, b_old, t.split())[0])})
         if t.season1 is None:
-            t.season1 = take(t.pop, t.rng.choice(P, n_e, replace=P < n_e))
-            np.savez(run_dir / "season1_sample.npz", **{f"{k}{j}": l[k] for j, l in enumerate(t.season1) for k in ("w", "b")})
-        pop_s1 = share(vs_pop(take(t.pop, t.rng.choice(P, n_e, replace=P < n_e)), t.season1, t.split())[0])
-        top10 = share(vs_bot(take(t.pop, np.resize(t.rank[:max(1, P // 10)], n_e)), None, t.split())[0])
+            pick = t.rng.choice(P, n_e, replace=P < n_e)
+            t.season1, t.season1_bodies = take(t.pop, pick), t.bodies[pick]
+            np.savez(run_dir / "season1_sample.npz", **{f"{key}{j}": l[key] for j, l in enumerate(t.season1) for key in ("w", "b")})
+            np.save(run_dir / "season1_bodies.npy", t.season1_bodies)
+        now = t.rng.choice(P, n_e, replace=P < n_e)
+        pop_s1 = share(vs_pop(take(t.pop, now), t.season1, t.bodies[now], t.season1_bodies, t.split())[0])
+        top = np.resize(t.rank[:max(1, P // 10)], n_e)
+        top10 = share(vs_bot(take(t.pop, top), None, t.bodies[top], bot_body, t.split())[0])
         shares = {}
         for r in t.roots:
             shares[int(r)] = shares.get(int(r), 0) + 1 / P
@@ -396,7 +454,8 @@ def play_seasons(cfg: EvoConfig, run_dir: Path, seasons: int, log=print):
         row = {
             "season": season, "wall": round(wall0 + time.time() - t0, 1),
             "champion": {"id": int(t.ids[champ]), "name": player_name(int(t.ids[champ])),
-                         "age": int(season - t.born[champ]), "score": float(score[champ])},
+                         "age": int(season - t.born[champ]), "score": float(score[champ]),
+                         "body": [[round(float(x), 4) for x in b] for b in t.bodies[champ]]},
             "champ_vs_bot": bot_rate,
             "champ_vs_hof": float(np.mean([h["win"] for h in vs_hof])) if vs_hof else None,
             "pop_vs_season1": pop_s1,
@@ -407,13 +466,18 @@ def play_seasons(cfg: EvoConfig, run_dir: Path, seasons: int, log=print):
             "mean_age": float((season - t.born).mean()),
             "best_newcomer_rank": int(rank_of[newcomers].min()) + 1 if newcomers.any() and season > 1 else None,
             "lineages": {str(r): round(v, 4) for r, v in biggest},
+            # body types across the population (and the champion's), to watch e.g. height being selected
+            "mean_height": float(t.bodies[:, :, 0].mean()) if cfg.traits else None,
+            "left_share": float((t.bodies[:, :, 2] < 0).mean()) if cfg.traits else None,
+            "top10_height": float(t.bodies[t.rank[:max(1, P // 10)], :, 0].mean()) if cfg.traits else None,
             "lineage_names": {str(r): player_name(r) for r, _ in biggest},
             "cfg": {k: getattr(cfg, k) for k in ("pop", "rounds", "points", "survive", "newcomers",
                                                  "sigma", "sigma_spread", "crossover")},
         }
         players = [{"id": int(t.ids[i]), "name": player_name(int(t.ids[i])), "rank": int(rank_of[i]) + 1,
                     "score": float(score[i]), "diff": float(diff[i]), "born": int(t.born[i]),
-                    "parents": t.parents[i], "lineage": int(t.roots[i])} for i in range(P)]
+                    "parents": t.parents[i], "lineage": int(t.roots[i]),
+                    "body": [[round(float(x), 4) for x in b] for b in t.bodies[i]]} for i in range(P)]
         np.savez(season_path(run_dir, season, "npz"), **{f"{k}{j}": l[k] for j, l in enumerate(t.pop) for k in ("w", "b")})
         season_path(run_dir, season, "json").write_text(json.dumps(
             {**row, "vs_hof": vs_hof, "pop_order": [int(x) for x in t.ids],
@@ -432,6 +496,7 @@ def resolve_config(name: str, overrides: dict) -> EvoConfig:
     path = RUNS / name / "config.json"
     if path.exists():
         cur = {k: v for k, v in json.loads(path.read_text()).items() if k in {f.name for f in fields(EvoConfig)}}
+        cur.setdefault("traits", False)        # tournaments from before bodies existed
         for k, v in overrides.items():
             if k in FIXED and v != cur[k]:
                 raise ValueError(f"{k} can't change once a tournament has started")

@@ -60,7 +60,7 @@ def test_seasons_save_and_replace_the_bottom_half(tmp_path):
     for p in new:                                                    # children carry their parent's bloodline
         assert p["lineage"] == (by_id[p["parents"][0]]["lineage"] if p["parents"][0] >= 0 else p["id"])
     g = evolve.load_player(run, 2, s2["players"][0]["id"])
-    assert g[0]["w"].shape == (evolve.env.OBS_DIM, 8)
+    assert g[0]["w"].shape == (evolve.env.OBS_DIM_TRAITS, 8)          # bodies are on by default
 
 
 def test_continuing_picks_up_where_it_left_off_with_new_settings(tmp_path):
@@ -94,4 +94,34 @@ def test_every_sport_plays_a_tournament(tmp_path, sport):
     r = rows(run)
     assert len(r) == 2 and 0.0 <= r[1]["top10_vs_bot"] <= 1.0
     g = evolve.load_player(run, 2, season(run, 2)["players"][0]["id"])
-    assert g[0]["w"].shape[0] == evolve.obs_dim(sport)
+    assert g[0]["w"].shape[0] == evolve.obs_dim(sport, True)
+
+
+def test_players_are_born_with_human_bodies_and_children_inherit(tmp_path):
+    run = evolve.play_seasons(tiny(pop=32), tmp_path / "t", 2, log=lambda *_: None)
+    s1, s2 = season(run, 1), season(run, 2)
+    h = np.array([p["body"][0][0] for p in s1["players"]])
+    assert 1.4 < h.min() and h.max() < 2.1 and 1.6 < h.mean() < 1.8
+    by_id = {p["id"]: p for p in s1["players"]}
+    for p in s2["players"]:
+        if p["born"] == 1 and p["parents"][0] >= 0:          # a child resembles its parents
+            parent = by_id[p["parents"][0]]["body"][0][0]
+            other = by_id[p["parents"][1]]["body"][0][0] if p["parents"][1] >= 0 else parent
+            assert abs(p["body"][0][0] - (parent + other) / 2) < 0.12
+    r = rows(run)
+    assert 1.5 < r[1]["mean_height"] < 1.9 and 0.0 <= r[1]["left_share"] <= 1.0
+    assert evolve.load_player(run, 2, s2["players"][0]["id"])[0]["w"].shape[0] == evolve.env.OBS_DIM_TRAITS
+
+
+def test_tournaments_from_before_bodies_keep_the_old_inputs(tmp_path, monkeypatch):
+    monkeypatch.setattr(evolve, "RUNS", tmp_path)
+    run = evolve.play_seasons(tiny(name="old", traits=False), tmp_path / "old", 1, log=lambda *_: None)
+    cfg = json.loads((run / "config.json").read_text())
+    del cfg["traits"]                                        # as written before bodies existed
+    (run / "config.json").write_text(json.dumps(cfg))
+    c = evolve.resolve_config("old", {"name": "old"})
+    assert c.traits is False
+    evolve.play_seasons(c, run, 1, log=lambda *_: None)
+    s2 = season(run, 2)
+    assert evolve.load_player(run, 2, s2["players"][0]["id"])[0]["w"].shape[0] == evolve.env.OBS_DIM
+    assert all(p["body"][0][2] == 0.0 for p in s2["players"])    # no bodies: the default, handless player
