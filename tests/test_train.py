@@ -58,3 +58,11 @@ def test_multi_sport_train_and_compare(tmp_path, monkeypatch):
     report, out = compare.compare({"badminton": "badminton", "tennis": "tennis"}, "multi", "t", n_envs=4, n_steps=8)
     assert out.exists() and set(report["sports"]) == {"badminton", "tennis"}
     assert len(report["sports"]["tennis"]["curves"]["multi"]) == 1
+
+
+def test_action_noise_has_a_floor():
+    p = nets.init_params(jax.random.PRNGKey(0))
+    p["log_std"] = jnp.full_like(p["log_std"], -20.0)
+    obs = jnp.zeros(nets.OBS_DIM)
+    a = jnp.stack([nets.sample_action(p, obs, jax.random.PRNGKey(i)) for i in range(200)])
+    assert float(a.std(0).min()) > 0.15

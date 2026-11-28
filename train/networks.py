@@ -9,6 +9,8 @@ import numpy as np
 from sim.env import ACT_DIM, OBS_DIM
 
 HIDDEN = (256, 256)
+# floor on the action noise: self-play collapsed to near-deterministic play without it
+LOG_STD_MIN = -1.6
 
 
 def _init_mlp(key, sizes, last_scale):
@@ -60,22 +62,26 @@ def value(params, obs):
     return mlp(params["v"], obs)[..., 0]
 
 
+def log_std(params):
+    return jnp.maximum(params["log_std"], LOG_STD_MIN)
+
+
 def sample_action(params, obs, key, stochastic=True):
     mean = policy_mean(params, obs)
     if not stochastic:
         return mean
-    return mean + jnp.exp(params["log_std"]) * jax.random.normal(key, mean.shape)
+    return mean + jnp.exp(log_std(params)) * jax.random.normal(key, mean.shape)
 
 
 def log_prob(params, obs, act):
     mean = policy_mean(params, obs)
-    ls = params["log_std"]
+    ls = log_std(params)
     z = (act - mean) / jnp.exp(ls)
     return jnp.sum(-0.5 * z**2 - ls - 0.5 * jnp.log(2 * jnp.pi), axis=-1)
 
 
 def entropy(params):
-    return jnp.sum(params["log_std"] + 0.5 * jnp.log(2 * jnp.pi * jnp.e))
+    return jnp.sum(log_std(params) + 0.5 * jnp.log(2 * jnp.pi * jnp.e))
 
 
 # ---------------------------------------------------------------------------
