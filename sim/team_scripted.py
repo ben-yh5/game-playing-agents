@@ -276,7 +276,8 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     comes down receives, the partner sets from ~1.5 m off the net, the passer approaches and
     jumps to attack the open part of the court. Defending, the player nearer the net blocks
     (jumping when the opposing attacker jumps) and the other defends deep. The server mixes
-    float and jump serves at random deep targets. Balls heading clearly out are left."""
+    float and jump serves (each with its own toss) at random deep targets. Balls heading
+    clearly out are left."""
     N = sp.n
     pos, vel, ball, bvel, mine, opp = _frame(sp, st, team)
     hs, ar, hand = te.scale(st.body), te.arm(st.body), st.body[:, 2]
@@ -427,8 +428,11 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
                          jnp.linspace(sp.serve_vmin + 1.0, svmax * jnp.where(jump_srv, 0.95, 0.8), 8),
                          jnp.linspace(sp.serve_elev_min, sp.serve_elev_max, 28), True, w_speed=0.05)
     a_srv = _kick(jnp.zeros(te.ACT_DIM), v_srv, se, sd, sp.serve_vmin, svmax, sp.serve_elev_min, sp.serve_elev_max)
-    take_off = jump_srv & (jnp.abs(st.phase_t - (te.SERVE_DELAY - 0.32)) < 0.03)
-    a_srv = a_srv.at[2].set(jnp.where(take_off, 1.0, -1.0)).at[3].set(-1.0)
+    # a jump serve: toss high, then take off ~0.3 s before the ball comes down to the jumping hand
+    zj = sp.serve_z * hs[mine[jnp.clip(s, 0, N - 1)]] + 0.55
+    t_down = (bvel[2] + jnp.sqrt(jnp.maximum(bvel[2] ** 2 + 2 * G * (ball[2] - zj), 0.0))) / G
+    take_off = jump_srv & (st.phase_t > te.TOSS_T + 0.1) & (jnp.abs(t_down - 0.3) < 0.03)
+    a_srv = a_srv.at[2].set(jnp.where(take_off, 1.0, -1.0)).at[3].set(jnp.where(jump_srv, 1.0, -1.0))
     acts = jnp.where(s_ok & (j == s)[:, None], a_srv[None], acts)
     return acts
 

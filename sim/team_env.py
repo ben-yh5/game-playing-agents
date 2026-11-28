@@ -11,8 +11,12 @@ Action (8 floats in [-1, 1] per player, in the team's own frame):
   2    soccer: tackle (lunge) if > 0.5      volleyball: jump if > 0.5
   3    touch if > 0: kick / head / keeper catch and release; volleyball contact
   4    launch speed      5 elevation (loft)      6,7 direction (any length; zero = +x)
-The serve (volleyball) uses the server's 4..7 when the serve delay is up; jumping
-before it makes a jump serve.
+The serve (volleyball) is tossed: the ball leaves the server's hand TOSS_T after the restart,
+TOSS_BELOW under the contact height, and is struck with the server's 4..7 when it comes back
+down to the server's hand. The server's 3 at the toss picks it: <= 0 a float-serve toss
+(peaks FLOAT_APEX over the contact height: struck about SERVE_DELAY after the restart), > 0 a
+jump-serve toss (higher, JUMP_APEX, and drifting forward). Jumping before contact makes a jump
+serve: the hand meets the ball higher and the serve can be faster.
 
 Basketball has one basket (at +x) that both teams attack, so there is no mirroring: every
 team's frame is the world frame, and who has the ball is in the observation instead. Its
@@ -50,7 +54,14 @@ M = env.M
 ACT_DIM = 8
 N_GAME = 10
 KICKOFF_DELAY = 0.6
-SERVE_DELAY = 1.0
+SERVE_DELAY = 1.0       # volleyball: a standing float serve is struck about this long after the restart
+TOSS_T = 0.04           # the toss leaves the hand (not on a substep boundary)
+TOSS_BELOW = 0.8        # ... this far below the contact height, rising to
+FLOAT_APEX = 0.9        # ... this far over it (float toss) or
+JUMP_APEX = 2.0         # ... this far (jump toss), which also drifts forward at
+JUMP_FWD = 0.4          # ... this speed (m/s)
+V_FLOAT = float(np.sqrt(2 * G * (TOSS_BELOW + FLOAT_APEX)))
+V_JUMP = float(np.sqrt(2 * G * (TOSS_BELOW + JUMP_APEX)))
 TACKLE_LUNGE = 0.2      # a tackle reaches the ball only during the first part of it
 HOLD_MIN = 0.6          # a keeper holds the ball at least this long ...
 HOLD_MAX = 4.0          # ... and at most this long (futsal's 4 seconds), then drops it
@@ -357,11 +368,11 @@ def _bb_hold_spot(sp: TeamSport, pos, fwd, z, s=1.0):
 
 
 def _serve_spot(sp: TeamSport, st: State, srv):
-    """Volleyball: the ball in server srv's hand, in front of the hitting shoulder, at contact height."""
+    """Volleyball: the ball in server srv's hand, in front of the hitting shoulder, ready to toss."""
     mt = M[srv // sp.n]
     ys = jnp.where(srv % sp.n == 0, 1.5, -1.5)
     return jnp.array([(-(sp.half + sp.serve_back) + 0.35) * mt, ys * mt - TOSS_SIDE * st.body[srv, 2] * mt,
-                      sp.serve_z * scale(st.body)[srv]])
+                      sp.serve_z * scale(st.body)[srv] - TOSS_BELOW])
 
 
 def place(sp: TeamSport, st: State, team, server=0) -> State:
@@ -640,7 +651,13 @@ def substep(sp: TeamSport, st: State, act, key):
         ball_pos = ball
     else:
         s = st.server
-        do_serve = setp & (st.phase_t >= SERVE_DELAY)
+        zc = sp.serve_z * hs[s] + p_z[s]               # where the server's hand meets the ball
+        released = setp & (st.phase_t >= TOSS_T)
+        just = released & (st.phase_t < TOSS_T + DT)
+        jump_toss = act[s, 3] > 0
+        toss_v = jnp.array([jnp.where(jump_toss, JUMP_FWD, 0.0) * m[s], 0.0, jnp.where(jump_toss, V_JUMP, V_FLOAT)])
+        bvel_t = jnp.where(just, toss_v, bvel)
+        do_serve = released & ~just & (bvel[2] <= 0) & (ball[2] <= zc)
         jumpf = jnp.clip(p_z[s] / 0.3, 0.0, 1.0)
         s_vel, s_speed = launch(sp, act[s], m[s], sp.serve_vmin, sp.serve_vmax + (sp.serve_vmax_jump - sp.serve_vmax) * jumpf,
                                 sp.serve_elev_min, sp.serve_elev_max, 0.3 * jumpf, k_touch)
@@ -652,7 +669,7 @@ def substep(sp: TeamSport, st: State, act, key):
         u = jax.random.uniform(k_block, (2,))
         rb = -0.3 + 0.9 * u[0]        # < 0: the ball deflects on through the block
         b_vel = jnp.array([-rb * bvel[0], 0.5 * bvel[1], jnp.where(rb > 0.25, 0.4 * bvel[2], 1.0 + 4.0 * u[1])])
-        ball_vel = jnp.where(do_serve, s_vel, jnp.where(block_hit, b_vel, jnp.where(touched, t_vel, bvel)))
+        ball_vel = jnp.where(do_serve, s_vel, jnp.where(block_hit, b_vel, jnp.where(touched, t_vel, bvel_t)))
         speed = jnp.where(do_serve, s_speed, jnp.where(block_hit, jnp.linalg.norm(b_vel),
                                                         jnp.where(touched, t_speed, 0.0)))
         same = (st.last_touch >= 0) & (team[jnp.clip(st.last_touch, 0)] == team[toucher])
@@ -665,15 +682,14 @@ def substep(sp: TeamSport, st: State, act, key):
         is_serve = jnp.where(do_serve, True, jnp.where(rally_touch, False, st.is_serve))
         phase = jnp.where(do_serve, PLAY, phase)
         phase_t = jnp.where(do_serve, 0.0, phase_t)
-        # until the serve the ball rises and falls with a jumping server
-        ball_pos = jnp.where(setp & ~do_serve, ball.at[2].set(sp.serve_z * hs[s] + p_z[s]), ball)
-        ball_pos = jnp.where(do_serve, ball.at[2].set(sp.serve_z * hs[s] + p_z[s]), ball_pos)
+        # until the toss the ball is in the server's hand
+        ball_pos = jnp.where(setp & ~released, ball.at[2].set(zc - TOSS_BELOW), ball)
     last_touch = jnp.where(contact, toucher, last_touch)
     p_touch = jnp.where(contact & (idx == toucher), 0.0, p_touch)
     touch_ev = contact & (idx == toucher)
 
-    # --- ball flight
-    flying = (phase != SET) & (holder < 0)
+    # --- ball flight (and the volleyball toss)
+    flying = ((phase != SET) | (False if soccer else released)) & (holder < 0)
     acc = env.ball_accel(sp, ball_vel, zero3)
     v_n = jnp.where(flying, ball_vel + acc * DT, ball_vel)
     p_n = jnp.where(flying, ball_pos + v_n * DT, ball_pos)
