@@ -73,6 +73,8 @@ function build(s: SportConsts) {
   sc.far = 80;
   sc.updateProjectionMatrix();
   ball.setSport(s.name);
+  rig.perTeam = perTeam;
+  fillViews();
   builtSport = s.name;
   if (rig.mode !== 'free') rig.setMode(rig.mode);    // reframe the preset for the new court
 }
@@ -252,6 +254,7 @@ function fillSelects() {
     if (!list.includes(matchAgents[i])) matchAgents[i] = list[0] ?? 'scripted';
     a.value = matchAgents[i];
   }
+  fillViews();                  // eyes entries carry the players' names
 }
 
 $<HTMLSelectElement>('sport').onchange = (e) => {
@@ -288,16 +291,42 @@ const speedBtns = SPEEDS.map((s) => {
 });
 speedBtns[3].classList.add('on');
 
+// View menu: the camera views, then every player's eyes (one entry per player)
 const viewSel = $<HTMLSelectElement>('view');
-viewSel.innerHTML = MODES.map((m) => `<option value="${m.mode}">${m.label}  (${m.key})</option>`).join('');
+function povLabel(t: number, j: number) {
+  const who = labels[matchAgents[t]]?.split(' · ')[1]?.replace(/^season \d+ #\d+ /, '');
+  if (perTeam === 1) return `${PLAYER_NAMES[t]}${who ? ` (${who})` : ''}`;
+  const role = sports[sport]?.keeper && j === 0 ? 'keeper' : `player ${j + 1}`;
+  return `${PLAYER_NAMES[t]} ${role}`;
+}
+function fillViews() {
+  const cams = MODES.filter((m) => !m.mode.startsWith('pov'))
+    .map((m) => `<option value="${m.mode}">${m.label}  (${m.key})</option>`).join('');
+  const eyes = [0, 1].flatMap((t) => Array.from({ length: perTeam }, (_, j) =>
+    `<option value="pov:${t}:${j}">${povLabel(t, j)}${j === 0 ? `  (${7 + t})` : ''}</option>`)).join('');
+  viewSel.innerHTML = `${cams}<optgroup label="Player's eyes">${eyes}</optgroup>`;
+  syncView();
+}
+function syncView() {
+  const m = rig.mode;
+  viewSel.value = m === 'pov0' || m === 'pov1' ? `pov:${m === 'pov1' ? 1 : 0}:${rig.povIdx[m === 'pov1' ? 1 : 0]}` : m;
+}
 viewSel.onchange = () => {
-  rig.setMode(viewSel.value as Mode);
+  const v = viewSel.value;
+  if (v.startsWith('pov:')) {
+    const [, t, j] = v.split(':').map(Number);
+    rig.setPov(t, j);
+  } else {
+    rig.setMode(v as Mode);
+  }
   viewSel.blur();               // so number keys and WASD go back to the camera
 };
-rig.onModeChange = (mode) => (viewSel.value = mode);
+rig.onModeChange = () => syncView();
 rig.onPovChange = (t, j) => {
-  if (perTeam > 1) toast(`${PLAYER_NAMES[t]} ${j + 1}'s eyes${sports[builtSport]?.keeper && j === 0 ? ' (keeper)' : ''}`);
+  syncView();
+  if (perTeam > 1) toast(`${povLabel(t, j)}'s eyes`);
 };
+fillViews();
 
 // on-screen camera buttons; holding one repeats it
 for (const b of document.querySelectorAll<HTMLButtonElement>('#nav [data-nav]')) {

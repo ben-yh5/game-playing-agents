@@ -59,7 +59,7 @@ export class Rig {
   private povFov = POV_FOV;
   /** which player of each team the POV views use, and players per team */
   povIdx = [0, 0];
-  private perTeam = 1;
+  perTeam = 1;
   onPovChange: (team: number, idx: number) => void = () => {};
   // on-screen nav buttons queue moves that are applied smoothly
   private nav = { zoom: 0, yaw: 0, pitch: 0 };
@@ -144,6 +144,18 @@ export class Rig {
       if (!isPov(this.mode)) return;
       this.povFov = THREE.MathUtils.clamp(this.povFov * Math.pow(1.1, e.deltaY / 100), 30, 100);
     }, { passive: true });
+  }
+
+  /** look through the eyes of a specific player: team 0/1, player index within the team */
+  setPov(team: number, idx: number) {
+    this.povIdx[team] = Math.max(0, Math.min(idx, this.perTeam - 1));
+    const m = team ? 'pov1' : 'pov0';
+    if (this.mode === m) {
+      this.povReady = false;
+      this.onPovChange(team, this.povIdx[team]);
+    } else {
+      this.setMode(m);
+    }
   }
 
   /** POV of the next player in the viewed team (team sports) */
