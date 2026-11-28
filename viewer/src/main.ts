@@ -4,7 +4,7 @@ import { MODES, Rig, type Mode } from './camera';
 import { renderRuns } from './dashboard';
 import { Figure, type HitCue } from './figure';
 import { buildHall, type HallDims } from './hall';
-import { C, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
+import { C, KEEPER_COLORS, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
 import type { Comparison, Ev, Frame, Run, Score, SportConsts } from './types';
 
@@ -43,6 +43,7 @@ let hall: THREE.Group | null = null;
 let dims: HallDims | null = null;
 let figures: Figure[] = [];
 let builtSport = '';
+let perTeam = 1;          // players per team (1 for the racket sports)
 
 function build(s: SportConsts) {
   if (hall) scene.remove(hall);
@@ -51,7 +52,9 @@ function build(s: SportConsts) {
   hall = h.group;
   dims = h.dims;
   scene.add(hall);
-  figures = [new Figure(C.p0, s.name), new Figure(C.p1, s.name)];
+  perTeam = s.n ?? 1;
+  figures = [0, 1].flatMap((t) => Array.from({ length: perTeam }, (_, j) =>
+    new Figure(s.keeper && j === 0 ? KEEPER_COLORS[t] : t ? C.p1 : C.p0, s.name)));
   for (const f of figures) scene.add(f.root);
   const sc = sun.shadow.camera;
   sc.left = -dims.hx - 2;
@@ -63,6 +66,7 @@ function build(s: SportConsts) {
   sc.updateProjectionMatrix();
   ball.setSport(s.name);
   builtSport = s.name;
+  if (rig.mode !== 'free') rig.setMode(rig.mode);    // reframe the preset for the new court
 }
 
 function resize() {
@@ -131,6 +135,11 @@ function onMessage(m: any) {
   switch (m.type) {
     case 'hello':
       sports = m.sports;
+      // team sports have no table or kitchen
+      for (const v of Object.values(sports)) {
+        v.table_z ??= 0;
+        v.kitchen ??= 0;
+      }
       agents = m.agents;
       fillSelects();
       startMatch();
@@ -217,6 +226,9 @@ viewSel.onchange = () => {
   viewSel.blur();               // so number keys and WASD go back to the camera
 };
 rig.onModeChange = (mode) => (viewSel.value = mode);
+rig.onPovChange = (t, j) => {
+  if (perTeam > 1) toast(`${PLAYER_NAMES[t]} ${j + 1}'s eyes${sports[builtSport]?.keeper && j === 0 ? ' (keeper)' : ''}`);
+};
 
 // on-screen camera buttons; holding one repeats it
 for (const b of document.querySelectorAll<HTMLButtonElement>('#nav [data-nav]')) {
@@ -273,15 +285,45 @@ const REASON_TEXT: Record<string, string> = {
   timeout: 'Rally timed out',
   kitchen: 'Volley in the kitchen',
   volley: 'Hit before the bounce',
+  goal: 'Goal',
+  half_time: 'Half time',
+  full_time: 'Full time',
+  dropped: 'Ball down',
+  four_hits: 'Four hits',
+  double_hit: 'Double contact',
+  net_touch: 'Net touch',
+  antenna: 'Outside the antenna',
 };
+const isTeam = () => !!sports[builtSport]?.kind;
 
 function scoreAt(T: number): Score | null {
   return pb.lastBefore('point', T)?.score ?? initScore;
 }
 
-function renderScore(T: number) {
+function renderTeamScore(T: number, sc: Score, clk: number | undefined) {
+  const sp = sports[builtSport];
+  const server = pb.lastBefore('serve', T)?.server ?? sc.server;
+  const soccer = sp.kind === 'soccer';
+  const clock = soccer && clk !== undefined
+    ? `<tr><td class="name" colspan="3"><small>${sc.half ? '2nd' : '1st'} half · ${Math.floor(clk / 60)}:${String(Math.floor(clk % 60)).padStart(2, '0')}</small></td></tr>`
+    : '';
+  const head = soccer ? '<tr><th></th><th>goals</th></tr>' : '<tr><th></th><th>sets</th><th>points</th></tr>';
+  const rows = [0, 1]
+    .map(
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${matchAgents[i]}</small>${
+        !soccer && server === i ? '<span class="serve-dot" title="serving"></span>' : ''
+      }</td>${soccer ? '' : `<td class="num">${sc.sets?.[i] ?? 0}</td>`}<td class="pts">${sc.points[i]}</td></tr>`,
+    )
+    .join('');
+  const html = `<table>${head}${rows}${clock}</table>`;
+  const el = $('score');
+  if (el.innerHTML !== html) el.innerHTML = html;
+}
+
+function renderScore(T: number, clk?: number) {
   const sc = scoreAt(T);
   if (!sc) return;
+  if (isTeam()) return renderTeamScore(T, sc, clk);
   const server = pb.lastBefore('serve', T)?.server ?? sc.server;
   const tennis = sport === 'tennis';
   const head = `<tr><th></th>${tennis ? '<th>sets</th>' : ''}<th>games</th><th>${sc.tiebreak ? 'tiebreak' : 'points'}</th></tr>`;
@@ -303,9 +345,11 @@ function renderBanner(T: number) {
   const pt = pb.between(T - 2.6, T).filter((e) => e.type === 'point').pop();
   const fl = pb.between(T - 1.4, T).filter((e) => e.type === 'fault' || e.type === 'let').pop();
   if (over && over.type === 'match_over') {
-    html = `<div class="b">${PLAYER_NAMES[over.winner]} wins the match<small>next match starting</small></div>`;
+    const res = over.winner === 2 ? 'A draw' : `${PLAYER_NAMES[over.winner]} wins the match`;
+    html = `<div class="b">${res}<small>next match starting</small></div>`;
   } else if (pt && pt.type === 'point') {
-    const who = pt.winner === 2 ? 'no point' : `point ${PLAYER_NAMES[pt.winner]}`;
+    const who = pt.reason === 'goal' ? `${PLAYER_NAMES[pt.winner]} scores`
+      : pt.winner === 2 ? (isTeam() ? `${pt.score.points.join(' – ')}` : 'no point') : `point ${PLAYER_NAMES[pt.winner]}`;
     // pickleball and table tennis have one serve, so its only service fault ends the point
     const oneServe = sport === 'pickleball' || sport === 'table_tennis';
     const reason = oneServe && pt.reason === 'double_fault' ? 'Fault' : REASON_TEXT[pt.reason] ?? pt.reason;
@@ -325,13 +369,13 @@ function renderLabels(T: number, playerPos: THREE.Vector3[]) {
   const h = window.innerHeight;
   for (const e of hits) {
     if (e.type !== 'hit') continue;
-    const id = Math.round(e.t * 1000) * 2 + e.player;
+    const id = Math.round(e.t * 1000) * 8 + e.player;
     live.add(id);
     let el = labelEls.get(id);
     if (!el) {
       el = document.createElement('div');
       el.className = 'label';
-      el.style.borderLeftColor = PLAYER_COLORS[e.player];
+      el.style.borderLeftColor = PLAYER_COLORS[e.team ?? e.player];
       el.innerHTML = `${e.kind}<small>${Math.round(e.speed * 3.6)} km/h</small>`;
       $('labels').appendChild(el);
       labelEls.set(id, el);
@@ -367,7 +411,12 @@ function cueFor(i: number, T: number): HitCue | null {
     }
   }
   const e = next && (!prev || next.t - T < T - prev.t) ? next : prev;
-  return e ? { dt: e.t - T, pos: v3(e.pos[0], e.pos[1], e.pos[2]), serve: e.serve } : null;
+  if (!e && isTeam()) {
+    // a tackle that missed the ball still lunges
+    const tk = pb.between(T - 0.7, T + 0.1).filter((x) => x.type === 'tackle' && x.player === i).pop();
+    if (tk && tk.type === 'tackle') return { dt: tk.t - T, pos: v3(tk.pos[0], tk.pos[1], 0.11), serve: false, kind: 'lunge' };
+  }
+  return e ? { dt: e.t - T, pos: v3(e.pos[0], e.pos[1], e.pos[2]), serve: e.serve, kind: e.kind } : null;
 }
 
 const tmpBall = new THREE.Vector3();
@@ -387,18 +436,32 @@ function frame() {
   const T = pb.T;
   const s = pb.started ? pb.sample(T) : null;
   const sp = sports[builtSport];
-  const playerPos = [new THREE.Vector3(-3, 0, 0), new THREE.Vector3(3, 0, 0)];
-  if (s && sp && figures.length) {
+  const playerPos = figures.map((_, i) => new THREE.Vector3(i < perTeam ? -3 : 3, 0, 0));
+  if (s && sp && figures.length && s.p.length === figures.length) {
     v3(s.b[0], s.b[1], s.b[2], tmpBall);
     v3(s.bv[0], s.bv[1], s.bv[2], tmpVel);
-    for (const i of [0, 1]) {
+    figures.forEach((_, i) => {
       const p = s.p[i];
       v3(p[0], p[1], p[2], playerPos[i]);
-    }
-    for (const i of [0, 1]) {
-      const p = s.p[i];
-      const vel = v3(p[3], p[4], 0);
-      figures[i].update(dt, playerPos[i], vel, playerPos[1 - i], cueFor(i, T), builtSport);
+    });
+    if (sp.kind) {
+      // team sports: face the ball, or the way you're running when going fast
+      figures.forEach((f, i) => {
+        const p = s.p[i];
+        const vel = v3(p[3], p[4], 0);
+        const face = vel.length() > 2.5 ? playerPos[i].clone().addScaledVector(vel, 2) : tmpBall.clone();
+        f.updateTeam(dt, playerPos[i], vel, face, cueFor(i, T), {
+          hold: s.hold === i ? tmpBall.clone() : null,
+          keeper: !!sp.keeper && i % perTeam === 0,
+          volley: sp.kind === 'volleyball',
+        });
+      });
+    } else {
+      for (const i of [0, 1]) {
+        const p = s.p[i];
+        const vel = v3(p[3], p[4], 0);
+        figures[i].update(dt, playerPos[i], vel, playerPos[1 - i], cueFor(i, T), builtSport);
+      }
     }
 
     // trail since the last serve
@@ -415,7 +478,7 @@ function frame() {
     const flying = s.ph === 1 && tmpVel.length() > 2;
     // height of the surface under (x, y): the table top, or the floor
     const surf = (x: number, y: number) => (Math.abs(x) <= sp.half && Math.abs(y) <= sp.hw ? sp.table_z : 0);
-    const pred = flying ? v3(s.pred[0], s.pred[1], surf(s.pred[0], s.pred[1])) : null;
+    const pred = flying && sp.kind !== 'soccer' ? v3(s.pred[0], s.pred[1], surf(s.pred[0], s.pred[1])) : null;
     ball.big = bigBall && !rig.mode.startsWith('pov');   // true size up close
     ball.update(tmpBall, tmpVel, trail, pred, elapsed);
     const marks = pb
@@ -429,7 +492,7 @@ function frame() {
       }));
     ball.setMarks(marks);
 
-    renderScore(T);
+    renderScore(T, s.clk);
     renderBanner(T);
   }
 

@@ -9,6 +9,8 @@ export interface Sample {
   ph: number;
   p: number[][];
   pred: number[];
+  hold: number;       // team sports: keeper holding the ball (-1 none)
+  clk?: number;       // soccer match clock
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -91,6 +93,8 @@ export class Playback {
       ph: a.ph,
       p: a.p.map((pa, k) => (jump ? pa : lerpArr(pa, b.p[k], u))),
       pred: a.pred,
+      hold: a.hold ?? -1,
+      clk: a.clk,
     };
   }
 

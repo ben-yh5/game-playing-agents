@@ -393,7 +393,7 @@ class TeamSession:
                 bp, bv, pp, pv, pz, ptouch, ph, hold = (x[k] for x in fr)
                 for i in np.flatnonzero(evs.tackle[k]):
                     self.lunge[int(i)] = t
-                    events.append({"type": "tackle", "t": t, "player": int(i)})
+                    events.append({"type": "tackle", "t": t, "player": int(i), "pos": _r(bp, 3)})
                 for i in np.flatnonzero(evs.touch[k]):
                     team = int(i) // N
                     last_team, cnt = self.seq
