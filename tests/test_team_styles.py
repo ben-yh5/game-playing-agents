@@ -4,9 +4,99 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from sim import team_env as te, traits as tr
-from sim.team_sports import BASKETBALL as B, SOCCER_3V3 as S3, TEAM_SPORTS
+from sim import team_env as te, team_scripted as ts, traits as tr
+from sim.team_sports import BASKETBALL as B, SOCCER_3V3 as S3, TEAM_SPORTS, VOLLEYBALL as V
 from tests.test_team_soccer import idle, live
+
+# the ball and the players' summed coordinates after 60 decisions of the bot before styles existed
+ORIGINAL = {"soccer_3v3": ([8.83242416381836, 6.631073474884033, 0.11], 4.092247009277344),
+            "volleyball": ([2.616048812866211, -1.4797202348709106, 3.795670509338379], -4.096412181854248),
+            "basketball": ([0.8492807745933533, 4.096831798553467, 1.5471023321151733], 13.70549201965332)}
+
+
+@pytest.mark.parametrize("sport", list(TEAM_SPORTS))
+def test_no_style_plays_exactly_like_the_original_bot(sport):
+    sp = TEAM_SPORTS[sport]
+    st = te.init_state(sp, jax.random.PRNGKey(3))
+    step = jax.jit(lambda s, k: te.step(sp, s, jnp.concatenate([ts.team_action(sp, s, 0, k, None),
+                                                                ts.team_action(sp, s, 1, jax.random.fold_in(k, 1))]))[0])
+    for i in range(60):
+        st = step(st, jax.random.PRNGKey(i))
+    ball, ps = ORIGINAL[sport]
+    np.testing.assert_allclose(np.asarray(st.ball_pos), ball, atol=1e-4)
+    assert float(st.p_pos.sum()) == pytest.approx(ps, abs=1e-3)
+
+
+def styled_games(sp, styles, seconds, seed=0):
+    """Team 0 plays each style (one game per row) against an all-0.5 team, under jit(vmap).
+    Returns per-decision events and the states before and after each step, all (T, E, ...)."""
+    mid = jnp.full(len(ts.STYLES[sp.kind]), 0.5)
+
+    def one(st, key, style):
+        k0, k1 = jax.random.split(key)
+        a = jnp.concatenate([ts.team_action(sp, st, 0, k0, style), ts.team_action(sp, st, 1, k1, mid)])
+        st2, ev, _ = te.step(sp, st, a)
+        return jax.lax.cond(ev.point_end, lambda s: te.next_point(sp, s), lambda s: s, st2), (ev, st, st2)
+
+    @jax.jit
+    def run(styles):
+        E = styles.shape[0]
+        st = jax.vmap(lambda k: te.init_state(sp, k))(jax.random.split(jax.random.PRNGKey(seed), E))
+        body = lambda st, k: jax.vmap(one)(st, jax.random.split(k, E), styles)
+        return jax.lax.scan(body, st, jax.random.split(jax.random.PRNGKey(seed + 1), int(seconds / te.DECISION_DT)))[1]
+    return jax.tree_util.tree_map(np.asarray, run(jnp.asarray(styles, jnp.float32)))
+
+
+def lo_hi(sp, name, n):
+    """n games with style dimension `name` at 0, then n at 1; the other dimensions at 0.5."""
+    s = np.full((2 * n, len(ts.STYLES[sp.kind])), 0.5, np.float32)
+    s[:n, ts.STYLES[sp.kind].index(name)] = 0.0
+    s[n:, ts.STYLES[sp.kind].index(name)] = 1.0
+    return s
+
+
+def test_styles_are_named_per_sport():
+    assert set(ts.STYLES) == {sp.kind for sp in TEAM_SPORTS.values()}
+    for names in ts.STYLES.values():
+        assert 4 <= len(names) <= 6 and len(set(names)) == len(names)
+
+
+@pytest.mark.parametrize("sport", list(TEAM_SPORTS))
+def test_random_styles_run_under_jit_vmap(sport):
+    sp = TEAM_SPORTS[sport]
+    styles = np.random.default_rng(0).random((4, len(ts.STYLES[sp.kind])), np.float32)
+    ev, _, after = styled_games(sp, styles, 1.0)
+    assert ev.touch.shape == (20, 4, te.n_players(sp))
+    assert np.isfinite(after.p_pos).all() and np.isfinite(after.ball_pos).all()
+
+
+def test_long_range_soccer_teams_shoot_from_further_out():
+    n = 16
+    ev, before, _ = styled_games(S3, lo_hi(S3, "shooting_range", n), 60.0)
+    N = S3.n
+    shot = ev.touch[..., :N].any(-1) & ~ev.touch[..., N:].any(-1) & (ev.launch_speed > 21.0)
+    d = np.linalg.norm(before.ball_pos[..., :2] - np.array([S3.half, 0.0]), axis=-1)
+    lo, hi = d[:, :n][shot[:, :n]], d[:, n:][shot[:, n:]]
+    assert len(lo) >= 5 and len(hi) > len(lo), "long-range teams shoot more"
+    assert hi.mean() > lo.mean() + 2.5
+
+
+def test_power_servers_serve_faster():
+    n = 6
+    ev, before, _ = styled_games(V, lo_hi(V, "serve_power", n), 40.0)
+    ours = ev.serve & (before.kick_team == 0)
+    lo, hi = ev.launch_speed[:, :n][ours[:, :n]], ev.launch_speed[:, n:][ours[:, n:]]
+    assert len(lo) >= 10 and len(hi) >= 10
+    assert hi.mean() > lo.mean() + 1.0
+
+
+def test_three_point_heavy_basketball_teams_take_more_threes():
+    n = 16
+    ev, _, after = styled_games(B, lo_hi(B, "three_point", n), 60.0)
+    shot = ev.shot[..., :B.n].any(-1)
+    lo, hi = after.shot_val[:, :n][shot[:, :n]], after.shot_val[:, n:][shot[:, n:]]
+    assert len(lo) >= 30 and len(hi) >= 30
+    assert (hi == 2).mean() > (lo == 2).mean() + 0.25
 
 
 @pytest.mark.parametrize("sport", list(TEAM_SPORTS))
