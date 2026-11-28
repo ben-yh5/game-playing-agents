@@ -47,6 +47,7 @@ SHIELD_T = 0.6          # a ball the last toucher played this recently and still
 STEAL_KICK = 0.3        # ... is won by an opponent's kick only with this chance per attempt,
 STEAL_TACKLE = 0.6      # ... or by a tackle with this one; a failed attempt waits touch_cool
 JUMP_CARRY = 0.35       # share of the run-up speed kept at take-off (the rest goes into height)
+BLOCK_P = 0.5           # basketball: a block attempt with the ball in reach gets a hand on it
 PRED_DT = 0.05
 PRED_STEPS = 60
 
@@ -310,9 +311,9 @@ def _bb_place(sp: TeamSport, st: State, team, inbound) -> State:
 
 
 def _bb_hold_spot(sp: TeamSport, pos, fwd, z):
-    """Where a held ball sits: in front of the chest."""
+    """Where a held ball sits: in front of the chest, or overhead in a jump (z > 0)."""
     f = fwd / (jnp.linalg.norm(fwd) + 1e-9)
-    return jnp.array([pos[0] + 0.3 * f[0], pos[1] + 0.3 * f[1], 1.2 + z])
+    return jnp.array([pos[0] + 0.3 * f[0], pos[1] + 0.3 * f[1], 1.2 + z + 0.9 * jnp.clip(z / 0.15, 0.0, 1.0)])
 
 
 def place(sp: TeamSport, st: State, team, server=0) -> State:
@@ -841,10 +842,12 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     d_hands = jnp.linalg.norm(ball[None] - hands, axis=1)
     try_block = (free & trig & st.shot_live & (team != st.poss) & (bvel[2] > 0) & (p_recover <= 0)
                  & (d_hands < sp.reach_r))
-    blocked = try_block.any()
-    blocker = jnp.argmin(jnp.where(try_block, d_hands, 1e9))
+    ub = jax.random.uniform(k_block, (P + 3,))
+    swat = try_block & (ub[:P] < BLOCK_P)
+    blocked = swat.any()
+    blocker = jnp.argmin(jnp.where(swat, d_hands, 1e9))
     p_recover = jnp.where(try_steal | try_block, sp.attempt_cool, p_recover)
-    ub = jax.random.uniform(k_block, (3,))
+    ub = ub[P:]
     out_dir = _unit2(ball[:2] - basket + 1e-3)
     b_vel = jnp.array([out_dir[0] * (2.0 + 3.0 * ub[0]) - out_dir[1] * 3.0 * (ub[1] - 0.5),
                        out_dir[1] * (2.0 + 3.0 * ub[0]) + out_dir[0] * 3.0 * (ub[1] - 0.5), -2.0 + 4.0 * ub[2]])
@@ -885,7 +888,7 @@ def _bb_substep(sp: TeamSport, st: State, act, key):
     fwd = jnp.where(jnp.linalg.norm(p_vel[hn]) > 0.5, p_vel[hn], basket - p_pos[hn])
     fu = _unit2(fwd)
     hold_pos = _bb_hold_spot(sp, p_pos[hn], fu, p_z[hn])
-    drib_xy = p_pos[hn] + 0.4 * fu + 0.15 * jnp.array([fu[1], -fu[0]])
+    drib_xy = p_pos[hn] + 0.25 * fu + 0.3 * jnp.array([fu[1], -fu[0]])     # by the right hand
     dz, dvz = ball[2], bvel[2]
     dz, dvz = jnp.where(start_drib, sp.hand_z, dz), jnp.where(start_drib, -sp.push_v, dvz)
     dvz = dvz - G * DT

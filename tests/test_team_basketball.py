@@ -185,12 +185,16 @@ def test_a_steal_takes_the_dribble_and_must_be_cleared():
     assert all(not np.asarray(e.steal)[[0, 1, 2, 4, 5]].any() for e in seen[:i + 1])
 
 
-def test_a_jumping_defender_blocks_a_rising_shot():
-    st = free([0.0, 0.0, 2.6], [5.0, 0.0, 5.0], shot_live=jnp.array(True), shot_val=jnp.int32(1))
-    st = st._replace(p_pos=FAR.at[3].set(jnp.array([0.3, 0.0])), p_z=jnp.zeros(6).at[3].set(0.3))
-    st, ev, _ = stepper(B)(st, idle(B).at[3, 3].set(1.0))
-    assert bool(ev.block[3]) and not bool(st.shot_live)
-    assert float(st.ball_vel[0]) < 0, "swatted away from the basket"
+def test_a_jumping_defender_blocks_a_rising_shot_about_half_the_time():
+    def one(key):
+        st = free([0.0, 0.0, 2.6], [5.0, 0.0, 5.0], shot_live=jnp.array(True), shot_val=jnp.int32(1))
+        st = st._replace(p_pos=FAR.at[3].set(jnp.array([0.3, 0.0])), p_z=jnp.zeros(6).at[3].set(0.3), key=key)
+        st, ev, _ = te.step(B, st, idle(B).at[3, 3].set(1.0))
+        return ev.block[3], st.shot_live, st.ball_vel[0]
+    blk, live, vx = map(np.asarray, jax.jit(jax.vmap(one))(jax.random.split(jax.random.PRNGKey(2), 200)))
+    assert 0.35 < blk.mean() < 0.65 and blk.mean() == pytest.approx(te.BLOCK_P, abs=0.12)
+    assert not live[blk].any() and (vx[blk] < 0).all(), "swatted away from the basket"
+    assert live[~blk].all() and (vx[~blk] > 0).all(), "a miss leaves the shot alone"
 
 
 def test_shots_get_harder_with_distance_pressure_and_running():
