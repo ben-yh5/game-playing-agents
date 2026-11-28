@@ -43,7 +43,7 @@ class Config:
     epochs: int = 4
     minibatches: int = 8
     vf_coef: float = 0.5
-    ent_coef: float = 0.005        # keeps self-play exploring (v1 used 0 and collapsed)
+    ent_coef: float = 0.0          # exploration is bounded in networks.log_std instead
     max_grad_norm: float = 0.5
     # reward for a clean net crossing, fading linearly to 0 (pure win/loss) by shaping_until
     shaping: float = 0.1

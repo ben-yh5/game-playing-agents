@@ -66,3 +66,11 @@ def test_action_noise_has_a_floor():
     obs = jnp.zeros(nets.OBS_DIM)
     a = jnp.stack([nets.sample_action(p, obs, jax.random.PRNGKey(i)) for i in range(200)])
     assert float(a.std(0).min()) > 0.15
+
+
+def test_action_noise_has_a_ceiling():
+    p = nets.init_params(jax.random.PRNGKey(0))
+    p["log_std"] = jnp.full_like(p["log_std"], 5.0)
+    obs = jnp.zeros(nets.OBS_DIM)
+    a = jnp.stack([nets.sample_action(p, obs, jax.random.PRNGKey(i)) for i in range(200)])
+    assert float(a.std(0).max()) < 0.8
