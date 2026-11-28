@@ -14,7 +14,6 @@
     <div class="panel" id="score"></div>
 
     <div class="panel" id="match">
-      <label>Sport <select id="sport"></select></label>
       <label><span><i class="chip c0"></i>Red</span> <select id="agent0"></select></label>
       <label><span><i class="chip c1"></i>Blue</span> <select id="agent1"></select></label>
       <button id="newMatch">New match</button>
@@ -66,7 +65,7 @@
       </table>
     </div>
 
-    <nav id="topnav" class="panel"><a href="#watch" id="tabWatch">Watch</a><a href="#train" id="tabTrain">Train</a></nav>
+    <nav id="topnav" class="panel"><select id="sport" title="Sport"></select><a id="tabWatch">Watch</a><a id="tabTrain">Train</a></nav>
     <section id="trainPage"></section>
 
     <div id="loading"><div class="panel"><b id="loadingText">Connecting…</b><div class="sub" id="loadingSub"></div></div></div>

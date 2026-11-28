@@ -189,6 +189,13 @@ function sportCharts(sport: string, ms: Metric[], get: (m: Metric) => SportMetri
 
 export type Watch = (sport: string, ids: [string, string], labels: Record<string, string>) => void;
 
+/** the ways points ended that actually happened (each sport has its own list) */
+function endings(rows: SeasonRow[]) {
+  const seen = new Set<string>();
+  for (const r of rows) for (const [k, v] of Object.entries(r.reasons ?? {})) if (v > 0.005) seen.add(k);
+  return [...seen];
+}
+
 export function renderEvolution(run: Run, onWatch: Watch) {
   const rows = run.seasons ?? [];
   const last = rows[rows.length - 1];
@@ -227,7 +234,9 @@ export function renderEvolution(run: Run, onWatch: Watch) {
     chart('Champion vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.champ_vs_bot) }], { yMin: 0, yMax: 1, ref: 0.5 }),
     chart('Champion vs past champions', [{ name: 'win share', color: '#e4572e', pts: s((r) => r.champ_vs_hof) }], { yMin: 0, yMax: 1, ref: 0.5 }),
     chart('Rally length (hits / point)', [{ name: 'hits', color: '#2f9e6e', pts: s((r) => r.hits_per_point) }], { yMin: 0 }),
-    chart('How points end', Object.keys(REASON_COLORS).map((k) => ({ name: k.replace('_', ' '), color: REASON_COLORS[k], pts: s((r) => r.reasons?.[k] ?? 0) })), { yMin: 0, yMax: 1 }),
+    chart('How points end', endings(rows).map((k, i) => ({
+      name: k.replace('_', ' '), color: REASON_COLORS[k] ?? palette[i % palette.length], pts: s((r) => r.reasons?.[k] ?? 0),
+    })), { yMin: 0, yMax: 1 }),
     chart('Diversity (spread of genomes)', [{ name: 'diversity', color: C.ink, pts: s((r) => r.diversity) }], { yMin: 0 }),
     chart('Average age (seasons)', [{ name: 'age', color: C.ink, pts: s((r) => r.mean_age) }], { yMin: 0 }),
   );

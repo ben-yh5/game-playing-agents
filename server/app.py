@@ -13,7 +13,8 @@ Protocol (JSON messages):
 A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
             p: [[x, y, z, vx, vy, swing], [...]]} in the sim frame (z up, net at x=0).
   client -> watch_runs {}                             follow runs: runs_delta every 2 s
-  client -> start_run  {spec: {kind, sports, name, ...}} / stop_run {name}
+  client -> start_run  {spec: {name, sport, seasons, settings...}} new tournament
+  client -> continue_run {spec: {name, seasons, settings...}} / stop_run {name}
 
 Agent ids: "scripted", "random", "idle", "<run>/<checkpoint>" from runs/, or
 "evo/<run>/<season>/<player id>" for an evolved player.
@@ -290,6 +291,9 @@ class TeamSim:
         self.next = jax.jit(partial(team_env.next_point, sp))
         self.start = jax.jit(partial(team_env.start_point, sp))
         self.scripted = [jax.jit(partial(team_scripted.team_action, sp, team=t)) for t in (0, 1)]
+        self.observe = jax.jit(partial(team_env.observe, sp))
+        # an evolved team: one genome drives every player of the team
+        self.evo = jax.jit(jax.vmap(evolve.act, in_axes=(None, 0)))
 
 
 _team_sims = {}
@@ -340,9 +344,15 @@ class TeamSession:
         self.sp = self.sim.sp
         self.key = jax.random.PRNGKey(seed)
         self.agent_ids = agent_ids
-        for a in agent_ids:
-            if a not in BUILTIN:
-                raise ValueError(f"{sport} has no trained agents yet")
+        self.genomes = {}
+        for t, a in enumerate(agent_ids):
+            if a.startswith("evo/"):
+                _, run, season, pid = a.split("/")
+                if json.loads((RUNS / run / "config.json").read_text())["sport"] != sport:
+                    raise ValueError(f"{a} plays a different sport")
+                self.genomes[t] = evolve.load_player(RUNS / run, int(season), int(pid))
+            elif a not in BUILTIN:
+                raise ValueError(f"unknown agent {a}")
         self.clock = 0.0
         self._new_match()
 
@@ -372,6 +382,9 @@ class TeamSession:
                 out.append(self.sim.scripted[t](self.st, key=kt))
             elif aid == "random":
                 out.append(team_scripted.random_action(self.sp, kt))
+            elif t in self.genomes and int(self.st.phase) != team_env.OVER:
+                N = self.sp.n
+                out.append(self.sim.evo(self.genomes[t], self.sim.observe(self.st)[t * N:(t + 1) * N]))
             else:
                 out.append(team_scripted.idle_action(self.sp))
         return jnp.concatenate(out)
@@ -486,6 +499,9 @@ async def handle(ws):
                     watcher = asyncio.create_task(follow_runs(ws))
             elif kind == "start_run":
                 name = runlib.start_run(msg.get("spec", {}))
+                await ws.send(json.dumps({"type": "run_started", "name": name}))
+            elif kind == "continue_run":
+                name = runlib.continue_run(msg.get("spec", {}))
                 await ws.send(json.dumps({"type": "run_started", "name": name}))
             elif kind == "stop_run":
                 n = runlib.stop_run(str(msg.get("name", "")))

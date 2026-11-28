@@ -122,7 +122,8 @@ export interface Run {
   kind?: 'evolution' | 'ppo';
   seasons?: SeasonRow[];
   standings?: { season: number; players: EvoPlayer[] };
-  status?: 'running' | 'finished' | 'stopped';
+  status?: 'running' | 'finished' | 'stopped' | 'paused';
+  segments?: { from: number; to: number; started: string; config: Record<string, unknown> }[];
   progress?: { done: number; total: number; wall: number; eta: number | null };
   latest_ckpt?: string | null;
 }

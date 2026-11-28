@@ -6,8 +6,8 @@ import { buildHall, type HallDims } from './hall';
 import { C, KEEPER_COLORS, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
 import { Sound, soundsFor } from './sound';
-import { TrainPage } from './train';
-import type { Comparison, Ev, Frame, Run, Score, SportConsts } from './types';
+import { TrainPage, prettySport } from './train';
+import type { Ev, Frame, Run, Score, SportConsts } from './types';
 
 const WS_PORT = new URLSearchParams(location.search).get('port') ?? '8777';
 const WS_URL = `ws://${location.hostname || 'localhost'}:${WS_PORT}`;
@@ -90,7 +90,8 @@ let ws: WebSocket | null = null;
 let sports: Record<string, SportConsts> = {};
 let agents: Record<string, string[]> = {};
 let labels: Record<string, string> = {};
-let sport = 'badminton';
+let sport = 'table_tennis';
+let matchSport = '';                 // sport of the match currently loaded in the viewer
 let matchAgents = ['scripted', 'scripted'];
 let initScore: Score | null = null;
 let matchActive = false;
@@ -129,26 +130,48 @@ function connect() {
   };
 }
 
-// ---------------------------------------------------------------- pages: #watch (3D) and #train
-const trainMode = () => location.hash === '#train';
+// ---------------------------------------------------------------- pages: #/<sport>/watch and #/<sport>/train
+function parseRoute() {
+  const m = location.hash.match(/^#\/([a-z0-9_]+)\/(watch|train)$/);
+  return { s: m?.[1] ?? sport, page: (m?.[2] ?? 'watch') as 'watch' | 'train' };
+}
+const trainMode = () => parseRoute().page === 'train';
+const go = (s: string, page: 'watch' | 'train') => (location.hash = `#/${s}/${page}`);
+let pendingAgents: string[] | null = null;     // agents chosen on the Train page for the next match
 const trainPage = new TrainPage($('trainPage'), (o) => send(o), (s, ids, l) => {
   labels = { ...labels, ...l };
-  sport = s;
-  matchAgents = [...ids];
-  fillSelects();
-  startMatch();
-  location.hash = '#watch';
+  pendingAgents = [...ids];
+  matchSport = '';                     // force a new match even if the sport is unchanged
+  go(s, 'watch');
+  route();
 });
 function route() {
-  const train = trainMode();
+  const { s, page } = parseRoute();
+  if (!Object.keys(sports).length) return;       // wait for the server's sport list
+  if (!(s in sports)) return go(sport, page);
+  if (s !== sport) {
+    sport = s;
+    matchAgents = ['scripted', 'scripted'];
+  }
+  const train = page === 'train';
   document.body.classList.toggle('train-mode', train);
+  $<HTMLAnchorElement>('tabWatch').href = `#/${sport}/watch`;
+  $<HTMLAnchorElement>('tabTrain').href = `#/${sport}/train`;
   $('tabWatch').classList.toggle('on', !train);
   $('tabTrain').classList.toggle('on', train);
-  if (train) send({ type: 'watch_runs' });     // the server ignores repeats
+  trainPage.setSport(sport);
+  if (pendingAgents) {
+    matchAgents = pendingAgents;
+    pendingAgents = null;
+  }
+  fillSelects();
+  if (train) send({ type: 'watch_runs' });       // the server ignores repeats
+  else if (matchSport !== sport) startMatch();   // compile/load a sport only when it is watched
 }
 window.addEventListener('hashchange', route);
 
 function startMatch() {
+  matchSport = sport;
   pb.reset();
   matchActive = false;
   setLoading('Warming up the physics…', 'JAX compiles the simulator on first use (a few seconds)');
@@ -166,9 +189,8 @@ function onMessage(m: any) {
       }
       agents = m.agents;
       labels = m.labels ?? {};
-      fillSelects();
-      startMatch();
-      if (trainMode()) send({ type: 'watch_runs' });
+      matchSport = '';
+      route();
       break;
     case 'agents':
       agents = m.agents;
@@ -187,10 +209,10 @@ function onMessage(m: any) {
       setLoading(null);
       break;
     case 'runs':
-      trainPage.setAll(m.runs as Run[], (m.comparisons ?? []) as Comparison[]);
+      trainPage.setAll(m.runs as Run[]);
       break;
     case 'runs_delta':
-      trainPage.applyDelta(m.runs, (m.comparisons ?? []) as Comparison[]);
+      trainPage.applyDelta(m.runs);
       break;
     case 'run_started':
       toast(`Started ${m.name}`);
@@ -209,7 +231,7 @@ function onMessage(m: any) {
 // ---------------------------------------------------------------- UI controls
 function fillSelects() {
   const sel = $<HTMLSelectElement>('sport');
-  sel.innerHTML = Object.keys(sports).map((s) => `<option value="${s}">${s}</option>`).join('');
+  sel.innerHTML = Object.keys(sports).map((s) => `<option value="${s}">${prettySport(s)}</option>`).join('');
   sel.value = sport;
   for (const i of [0, 1]) {
     const a = $<HTMLSelectElement>(`agent${i}`);
@@ -223,10 +245,8 @@ function fillSelects() {
 }
 
 $<HTMLSelectElement>('sport').onchange = (e) => {
-  sport = (e.target as HTMLSelectElement).value;
-  matchAgents = ['scripted', 'scripted'];
-  fillSelects();
-  startMatch();
+  (e.target as HTMLSelectElement).blur();
+  go((e.target as HTMLSelectElement).value, parseRoute().page);
 };
 for (const i of [0, 1])
   $<HTMLSelectElement>(`agent${i}`).onchange = (e) => {
@@ -355,7 +375,7 @@ function renderTeamScore(T: number, sc: Score, clk: number | undefined) {
   const head = soccer ? '<tr><th></th><th>goals</th></tr>' : '<tr><th></th><th>sets</th><th>points</th></tr>';
   const rows = [0, 1]
     .map(
-      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${matchAgents[i]}</small>${
+      (i) => `<tr><td class="name"><i class="chip c${i}"></i>${PLAYER_NAMES[i]} <small>${labels[matchAgents[i]]?.split(' · ')[1] ?? matchAgents[i]}</small>${
         !soccer && server === i ? '<span class="serve-dot" title="serving"></span>' : ''
       }</td>${soccer ? '' : `<td class="num">${sc.sets?.[i] ?? 0}</td>`}<td class="pts">${sc.points[i]}</td></tr>`,
     )

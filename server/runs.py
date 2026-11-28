@@ -11,7 +11,14 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "runs"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
-TRAINABLE = ("badminton", "tennis", "pickleball", "table_tennis")
+TRAINABLE = ("badminton", "tennis", "pickleball", "table_tennis", "soccer_3v3", "volleyball")
+# tournament settings the dashboard may set: (low, high, type); "hidden" only when starting
+SETTINGS = {
+    "pop": (4, 4096, int), "rounds": (1, 32, int), "points": (1, 99, int),
+    "survive": (0.05, 0.95, float), "newcomers": (0.0, 0.9, float), "sigma": (0.0, 1.0, float),
+    "sigma_spread": (0.0, 2.0, float), "crossover": (0.0, 1.0, float), "hof_size": (0, 50, int),
+    "hidden": (4, 256, int),
+}
 
 
 # ---------------------------------------------------------------------------
@@ -45,9 +52,9 @@ def run_pids(name: str):
     return [int(p) for p in out.stdout.split()]
 
 
-def _progress(meta, rows):
+def _progress(meta, rows, target=None):
     evo = meta.get("kind") == "evolution"
-    total = meta["seasons"] if evo else meta["updates"]
+    total = target if evo else meta["updates"]
     done = rows[-1]["season" if evo else "update"] if rows else 0
     wall = rows[-1]["wall"] if rows else 0.0
     eta = None
@@ -64,11 +71,15 @@ def summary(d: Path):
     meta = json.loads((d / "config.json").read_text())
     evo = meta.get("kind") == "evolution"
     rows = _lines(d / ("evolution.jsonl" if evo else "metrics.jsonl"))
-    prog = _progress(meta, rows)
+    segments = _lines(d / "segments.jsonl")
+    prog = _progress(meta, rows, segments[-1]["to"] if segments else 0)
     running = bool(run_pids(d.name))
-    status = "running" if running else "finished" if prog["done"] >= prog["total"] else "stopped"
+    if evo:     # tournaments are open-ended: running, or paused at the last completed season
+        status = "running" if running else "paused"
+    else:
+        status = "running" if running else "finished" if prog["done"] >= prog["total"] else "stopped"
     out = {"name": d.name, "sport": meta["sport"], "meta": meta, "status": status, "progress": prog,
-           "kind": "evolution" if evo else "ppo", "n_rows": len(rows)}
+           "kind": "evolution" if evo else "ppo", "n_rows": len(rows), "segments": segments}
     if evo:
         seasons = evo_seasons(d)
         if seasons:
@@ -120,44 +131,59 @@ def deltas(seen: dict):
 # ---------------------------------------------------------------------------
 # starting and stopping
 
-def _int(spec, key, lo, hi, default):
-    v = int(spec.get(key, default))
-    if not lo <= v <= hi:
-        raise ValueError(f"{key} must be between {lo} and {hi}")
-    return v
+def _settings(spec: dict, allow_hidden: bool):
+    out = []
+    for k, (lo, hi, typ) in SETTINGS.items():
+        if k not in spec or spec[k] in (None, ""):
+            continue
+        if k == "hidden" and not allow_hidden:
+            raise ValueError("hidden can't change once a tournament has started")
+        v = typ(spec[k])
+        if not lo <= v <= hi:
+            raise ValueError(f"{k} must be between {lo} and {hi}")
+        if k == "pop" and v % 2:
+            raise ValueError("players must be an even number")
+        out += [f"--{k.replace('_', '-')}", str(v)]
+    return out
+
+
+def _seasons(spec):
+    n = int(spec.get("seasons", 0))
+    if not 1 <= n <= 100000:
+        raise ValueError("seasons must be between 1 and 100000")
+    return ["--seasons", str(n)]
+
+
+def _launch(name: str, args: list):
+    keep_awake = ["caffeinate", "-i"] if sys.platform == "darwin" else []
+    RUNS.mkdir(exist_ok=True)
+    log = open(RUNS / f"{name}.log", "a")
+    subprocess.Popen([*keep_awake, "uv", "run", "python", "-u", "-m", "train.evolve", *args], cwd=ROOT,
+                     stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 
 
 def start_run(spec: dict) -> str:
-    """Start a training run in the background. Only known trainers and checked arguments."""
+    """Start a new tournament and play its first seasons. Only checked settings reach the trainer."""
     name = str(spec.get("name", ""))
     if not NAME_RE.match(name):
         raise ValueError("name: lowercase letters, digits, - and _ only")
     if (RUNS / name).exists():
-        raise ValueError(f"a run called {name} already exists")
-    sports = [s for s in spec.get("sports", []) if s in TRAINABLE]
-    if not sports or len(sports) != len(spec.get("sports", [])):
-        raise ValueError(f"sports must be from {', '.join(TRAINABLE)}")
-    kind = spec.get("kind")
-    if kind == "ppo":
-        args = ["-m", "train.ppo", "--sport", ",".join(sports), "--name", name,
-                "--updates", str(_int(spec, "updates", 1, 100000, 3000)),
-                "--num-envs", str(_int(spec, "num_envs", 64, 8192, 1024))]
-    elif kind == "evolution":
-        if len(sports) != 1:
-            raise ValueError("evolution runs one sport at a time")
-        pop = _int(spec, "pop", 16, 4096, 256)
-        if pop % 2:
-            raise ValueError("players must be an even number")
-        args = ["-m", "train.evolve", "--sport", sports[0], "--name", name, "--pop", str(pop),
-                "--seasons", str(_int(spec, "seasons", 1, 100000, 200)),
-                "--rounds", str(_int(spec, "rounds", 1, 32, 8))]
-    else:
-        raise ValueError("kind must be ppo or evolution")
-    keep_awake = ["caffeinate", "-i"] if sys.platform == "darwin" else []
-    RUNS.mkdir(exist_ok=True)
-    log = open(RUNS / f"{name}.log", "w")
-    subprocess.Popen([*keep_awake, "uv", "run", "python", "-u", *args], cwd=ROOT, stdout=log,
-                     stderr=subprocess.STDOUT, start_new_session=True)
+        raise ValueError(f"a tournament called {name} already exists")
+    sport = spec.get("sport")
+    if sport not in TRAINABLE:
+        raise ValueError(f"sport must be one of {', '.join(TRAINABLE)}")
+    _launch(name, ["--name", name, "--sport", sport, *_seasons(spec), *_settings(spec, True)])
+    return name
+
+
+def continue_run(spec: dict) -> str:
+    """Play more seasons of an existing tournament, optionally with new settings."""
+    name = str(spec.get("name", ""))
+    if not NAME_RE.match(name) or not (RUNS / name / "state.json").exists():
+        raise ValueError(f"no tournament called {name} with a finished season")
+    if run_pids(name):
+        raise ValueError(f"{name} is already running")
+    _launch(name, ["--name", name, *_seasons(spec), *_settings(spec, False)])
     return name
 
 

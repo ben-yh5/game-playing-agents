@@ -1,15 +1,38 @@
-// Train page: every run with live status, charts that update as training writes
-// them, a form to start new runs, and stop / watch buttons.
-import { fmtTime, renderComparison, renderEvolution, renderPpo, type Watch } from './dashboard';
-import type { Comparison, Run } from './types';
+// Train page for one sport: its tournaments (open-ended evolution), live charts and
+// standings, a form to start a tournament, and "play more seasons" with new settings.
+import { fmtTime, renderEvolution, type Watch } from './dashboard';
+import type { Run } from './types';
 
-const SPORTS = ['table_tennis', 'tennis', 'badminton', 'pickleball'];
-const pretty = (s: string) => s.replace('_', ' ');
+export const prettySport = (s: string) => (s.charAt(0).toUpperCase() + s.slice(1)).replace('_', ' ');
+
+interface Field {
+  key: string;
+  label: string;
+  hint: string;
+  def: number | '';
+  step: number;
+  min: number;
+  max: number;
+  onlyNew?: boolean;
+}
+
+const FIELDS: Field[] = [
+  { key: 'pop', label: 'Players', hint: 'players (teams in team sports) per season; even', def: 256, step: 2, min: 4, max: 4096 },
+  { key: 'rounds', label: 'Swiss rounds', hint: 'matches each player plays per season', def: 8, step: 1, min: 1, max: 32 },
+  { key: 'points', label: 'Match length', hint: 'first to this many points (goals in soccer); blank = sport default', def: '', step: 1, min: 1, max: 99 },
+  { key: 'survive', label: 'Survivors', hint: 'top share of the table that returns unchanged', def: 0.5, step: 0.05, min: 0.05, max: 0.95 },
+  { key: 'newcomers', label: 'Newcomers', hint: 'share of each season that is brand-new random players', def: 0.1, step: 0.01, min: 0, max: 0.9 },
+  { key: 'sigma', label: 'Mutation size', hint: '"temperature": how far a child strays from its parent (0 = exact copies)', def: 0.03, step: 0.005, min: 0, max: 1 },
+  { key: 'sigma_spread', label: 'Mutation spread', hint: 'how much the mutation size varies between children', def: 0.5, step: 0.1, min: 0, max: 2 },
+  { key: 'crossover', label: 'Crossover', hint: 'chance a child mixes two parents', def: 0.3, step: 0.05, min: 0, max: 1 },
+  { key: 'hof_size', label: 'Hall of fame', hint: 'past champions each champion is measured against', def: 10, step: 1, min: 0, max: 50 },
+  { key: 'hidden', label: 'Brain size', hint: 'neurons per layer; fixed once the tournament starts', def: 32, step: 4, min: 4, max: 256, onlyNew: true },
+];
 
 export class TrainPage {
   private runs = new Map<string, Run>();
-  private comparisons: Comparison[] = [];
   private selected: string | null = null;
+  private sport = '';
   private list: HTMLElement;
   private detail: HTMLElement;
   private form: HTMLElement;
@@ -18,7 +41,7 @@ export class TrainPage {
   constructor(root: HTMLElement, private send: (o: object) => void, private onWatch: Watch) {
     root.innerHTML = `
       <aside class="runlist panel">
-        <div class="rl-head"><b>Runs</b><button id="newRunBtn" class="primary">New run</button></div>
+        <div class="rl-head"><b id="tlTitle">Tournaments</b><button id="newRunBtn" class="primary">New tournament</button></div>
         <div id="runList"></div>
       </aside>
       <main id="runDetail"></main>
@@ -26,7 +49,7 @@ export class TrainPage {
     this.list = root.querySelector('#runList')!;
     this.detail = root.querySelector('#runDetail')!;
     this.form = root.querySelector('#newRun')!;
-    root.querySelector<HTMLButtonElement>('#newRunBtn')!.onclick = () => this.openForm();
+    root.querySelector<HTMLButtonElement>('#newRunBtn')!.onclick = () => this.openNew();
     // redraw at most twice a second however fast updates arrive
     setInterval(() => {
       if (this.dirty) {
@@ -36,27 +59,30 @@ export class TrainPage {
     }, 500);
   }
 
-  setAll(runs: Run[], comparisons: Comparison[]) {
-    this.runs = new Map(runs.map((r) => [r.name, r]));
-    this.comparisons = comparisons;
+  setSport(sport: string) {
+    if (sport === this.sport) return;
+    this.sport = sport;
+    this.selected = null;
+    this.form.hidden = true;
     this.dirty = true;
   }
 
-  applyDelta(changes: (Run & { added?: boolean })[], comparisons: Comparison[]) {
+  setAll(runs: Run[]) {
+    this.runs = new Map(runs.map((r) => [r.name, r]));
+    this.dirty = true;
+  }
+
+  applyDelta(changes: (Run & { added?: boolean })[]) {
     for (const c of changes) {
       const old = this.runs.get(c.name);
       if (c.added || !old) {
         this.runs.set(c.name, c);
         continue;
       }
-      old.status = c.status;
-      old.progress = c.progress;
+      Object.assign(old, { status: c.status, progress: c.progress, meta: c.meta, segments: c.segments });
       if (c.standings) old.standings = c.standings;
-      if (c.latest_ckpt !== undefined) old.latest_ckpt = c.latest_ckpt;
       if (c.kind === 'evolution') old.seasons = [...(old.seasons ?? []), ...(c.seasons ?? [])];
-      else old.metrics = [...old.metrics, ...(c.metrics ?? [])];
     }
-    this.comparisons = comparisons;
     this.dirty = true;
   }
 
@@ -65,53 +91,42 @@ export class TrainPage {
     this.dirty = true;
   }
 
-  private ordered() {
-    const rank = { running: 0, stopped: 1, finished: 2 } as Record<string, number>;
-    return [...this.runs.values()].sort((a, b) => (rank[a.status ?? 'finished'] - rank[b.status ?? 'finished']) || b.name.localeCompare(a.name));
+  private mine() {
+    return [...this.runs.values()]
+      .filter((r) => r.kind === 'evolution' && r.sport === this.sport)
+      .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running') || b.name.localeCompare(a.name));
   }
 
   private render() {
-    const runs = this.ordered();
-    if (!this.selected && runs.length) this.selected = runs[0].name;
+    const runs = this.mine();
+    (document.getElementById('tlTitle') as HTMLElement).textContent = `${prettySport(this.sport)} tournaments`;
+    if (!this.selected || !runs.some((r) => r.name === this.selected)) this.selected = runs[0]?.name ?? null;
 
-    // run list
     this.list.innerHTML = '';
     for (const r of runs) {
       const p = r.progress;
+      const seg = r.segments?.[r.segments.length - 1];
       const item = document.createElement('button');
       item.className = `rl-item${r.name === this.selected ? ' sel' : ''}`;
-      const frac = p ? Math.min(1, p.done / p.total) : 0;
-      const what = r.kind === 'evolution' ? 'evolution' : r.sport.includes(',') ? 'multi-sport PPO' : 'PPO';
-      const eta = r.status === 'running' && p?.eta ? ` · ~${fmtTime(p.eta)} left` : '';
+      const running = r.status === 'running';
+      const frac = running && seg && p ? (p.done - seg.from + 1) / (seg.to - seg.from + 1) : 0;
+      const eta = running && p?.eta ? ` · ~${fmtTime(p.eta)} left` : '';
       item.innerHTML = `<div class="rl-top"><i class="dot ${r.status}"></i><b>${r.name}</b></div>
-        <div class="rl-sub">${r.sport.split(',').map(pretty).join(' + ')} · ${what}</div>
-        <div class="bar"><i style="width:${(frac * 100).toFixed(1)}%"></i></div>
-        <div class="rl-sub">${r.status}${p ? ` · ${p.done}/${p.total} ${r.kind === 'evolution' ? 'seasons' : 'updates'}` : ''}${eta}</div>`;
+        <div class="rl-sub">season ${p?.done ?? 0} · ${(r.meta as { pop?: number }).pop} players</div>
+        ${running ? `<div class="bar"><i style="width:${(Math.max(0, frac) * 100).toFixed(1)}%"></i></div>` : ''}
+        <div class="rl-sub">${running ? `playing to season ${seg?.to}${eta}` : 'paused'}</div>`;
       item.onclick = () => this.select(r.name);
       this.list.appendChild(item);
     }
-    for (const c of this.comparisons) {
-      const item = document.createElement('button');
-      const key = `compare:${c.name}`;
-      item.className = `rl-item${key === this.selected ? ' sel' : ''}`;
-      item.innerHTML = `<div class="rl-top"><i class="dot finished"></i><b>compare-${c.name}</b></div>
-        <div class="rl-sub">specialists vs ${c.multi}</div>`;
-      item.onclick = () => this.select(key);
-      this.list.appendChild(item);
-    }
-    if (!runs.length && !this.comparisons.length)
-      this.list.innerHTML = '<div class="empty">No runs yet. Start one with <b>New run</b>.</div>';
+    if (!runs.length) this.list.innerHTML = `<div class="empty">No ${prettySport(this.sport).toLowerCase()} tournaments yet.<br>Start one with <b>New tournament</b>.</div>`;
 
-    // detail (keep the scroll position across live redraws)
     const scroll = this.detail.scrollTop;
     this.detail.innerHTML = '';
-    if (this.selected?.startsWith('compare:')) {
-      const c = this.comparisons.find((x) => `compare:${x.name}` === this.selected);
-      if (c) this.detail.appendChild(renderComparison(c));
-    } else {
-      const r = this.selected ? this.runs.get(this.selected) : undefined;
-      if (r) this.detail.append(this.header(r), r.kind === 'evolution' ? renderEvolution(r, this.onWatch) : renderPpo(r));
-    }
+    const r = this.selected ? this.runs.get(this.selected) : undefined;
+    if (r) this.detail.append(this.header(r), this.history(r), renderEvolution(r, this.onWatch));
+    else this.detail.innerHTML = `<div class="empty">Each tournament is a population that plays one season after another:
+      a Swiss tournament, then the bottom retires, the top returns, mutated children and brand-new players fill the gap.
+      Run as many seasons as you like, change the settings, and run more.</div>`;
     this.detail.scrollTop = scroll;
   }
 
@@ -119,99 +134,111 @@ export class TrainPage {
     const h = document.createElement('div');
     h.className = 'rd-head';
     const p = r.progress;
-    const unit = r.kind === 'evolution' ? 'season' : 'update';
+    const seg = r.segments?.[r.segments.length - 1];
     const eta = r.status === 'running' && p?.eta ? ` · about ${fmtTime(p.eta)} left` : '';
     h.innerHTML = `<div><h2>${r.name}</h2>
-        <div class="rl-sub"><i class="dot ${r.status}"></i>${r.status} · ${r.sport.split(',').map(pretty).join(' + ')}
-        ${p ? ` · ${unit} ${p.done} of ${p.total} · ${fmtTime(p.wall)} elapsed${eta}` : ''}</div></div>
+        <div class="rl-sub"><i class="dot ${r.status}"></i>${r.status === 'running' ? `playing seasons ${seg?.from}–${seg?.to}` : 'paused'}
+        · season ${p?.done ?? 0} · ${fmtTime(p?.wall ?? 0)} played${eta}</div></div>
       <div class="rd-actions"></div>`;
     const actions = h.querySelector('.rd-actions')!;
-    const watch = this.latest(r);
-    if (watch) {
+    const st = r.standings;
+    if (st?.players.length) {
+      const c = st.players[0];
+      const id = `evo/${r.name}/${st.season}/${c.id}`;
       const b = document.createElement('button');
-      b.textContent = r.kind === 'evolution' ? 'Watch champion' : 'Watch latest';
-      b.onclick = () => this.onWatch(watch.sport, watch.ids, watch.labels);
+      b.textContent = 'Watch champion';
+      b.onclick = () => this.onWatch(r.sport, [id, 'scripted'], { [id]: `${r.name} · season ${st.season} #1 ${c.name}` });
       actions.appendChild(b);
     }
     if (r.status === 'running') {
       const b = document.createElement('button');
-      b.textContent = 'Stop';
+      b.textContent = 'Pause';
       b.className = 'danger';
       b.onclick = () => {
-        if (confirm(`Stop ${r.name}? Saved checkpoints and seasons are kept, but it can't be resumed.`))
+        if (confirm(`Pause ${r.name}? The season in progress is dropped; finished seasons are kept and you can continue later.`))
           this.send({ type: 'stop_run', name: r.name });
       };
+      actions.appendChild(b);
+    } else if (r.progress?.done) {
+      const b = document.createElement('button');
+      b.textContent = 'Play more seasons';
+      b.className = 'primary';
+      b.onclick = () => this.openContinue(r);
       actions.appendChild(b);
     }
     return h;
   }
 
-  /** what "watch" plays: the newest checkpoint or champion against the scripted bot */
-  private latest(r: Run): { sport: string; ids: [string, string]; labels: Record<string, string> } | null {
-    const sport = r.sport.split(',')[0];
-    if (r.kind === 'evolution') {
-      const st = r.standings;
-      if (!st?.players.length) return null;
-      const c = st.players[0];
-      const id = `evo/${r.name}/${st.season}/${c.id}`;
-      return { sport, ids: [id, 'scripted'], labels: { [id]: `${r.name} · season ${st.season} #1 ${c.name}` } };
-    }
-    return r.latest_ckpt ? { sport, ids: [r.latest_ckpt, 'scripted'], labels: {} } : null;
+  /** which settings each block of seasons used */
+  private history(r: Run) {
+    const el = document.createElement('div');
+    el.className = 'seg-hist';
+    const segs = r.segments ?? [];
+    if (!segs.length) return el;
+    const shown = FIELDS.filter((f) => !f.onlyNew).map((f) => f.key);
+    let prev: Record<string, unknown> | null = null;
+    const rows = segs.map((s) => {
+      const changed = shown
+        .filter((k) => !prev || prev[k] !== s.config[k])
+        .map((k) => `${FIELDS.find((f) => f.key === k)!.label.toLowerCase()} ${s.config[k]}`);
+      prev = s.config;
+      return `<tr><td>seasons ${s.from}–${s.to}</td><td>${s.started}</td><td>${changed.join(' · ') || 'same settings'}</td></tr>`;
+    });
+    el.innerHTML = `<div class="chart-title">Settings history</div><table class="cmp-table">${rows.join('')}</table>`;
+    return el;
   }
 
-  private openForm() {
+  private fieldsHtml(values: Record<string, unknown>, isNew: boolean) {
+    return FIELDS.filter((f) => isNew || !f.onlyNew).map((f) => {
+      const v = values[f.key] ?? f.def;
+      return `<label title="${f.hint}">${f.label}<input data-k="${f.key}" type="number" step="${f.step}" min="${f.min}" max="${f.max}"
+        value="${v}" placeholder="default" /></label><div class="nr-hint">${f.hint}</div>`;
+    }).join('');
+  }
+
+  private collect() {
+    const spec: Record<string, number> = {};
+    for (const i of this.form.querySelectorAll<HTMLInputElement>('input[data-k]'))
+      if (i.value !== '') spec[i.dataset.k!] = Number(i.value);
+    return spec;
+  }
+
+  private openNew() {
     const f = this.form;
     const stamp = new Date().toISOString().slice(5, 16).replace(/[-:T]/g, '');
     f.hidden = false;
     f.innerHTML = `
-      <div class="nr-head"><b>New training run</b><button id="nrClose">✕</button></div>
-      <label>Method <select id="nrKind">
-        <option value="evolution">Evolution (seasons of tournaments)</option>
-        <option value="ppo">PPO self-play, one sport</option>
-        <option value="multi">PPO, one policy for several sports</option>
-      </select></label>
-      <div id="nrSports"></div>
-      <label>Name <input id="nrName" /></label>
-      <div id="nrParams"></div>
-      <div class="nr-note" id="nrNote"></div>
-      <div class="nr-foot"><button id="nrStart" class="primary">Start</button></div>`;
-    const $ = <T extends HTMLElement>(id: string) => f.querySelector<T>(`#${id}`)!;
-    const kind = $<HTMLSelectElement>('nrKind');
-    const name = $<HTMLInputElement>('nrName');
-    let nameTouched = false;
-    name.oninput = () => (nameTouched = true);
-    const sportsSel = () => [...f.querySelectorAll<HTMLInputElement>('#nrSports input:checked')].map((x) => x.value);
-    const draw = () => {
-      const k = kind.value;
-      const multi = k === 'multi';
-      $('nrSports').innerHTML = `<div class="nr-label">${multi ? 'Sports (pick two or more)' : 'Sport'}</div>` + SPORTS.map((s, i) =>
-        `<label class="chk"><input type="${multi ? 'checkbox' : 'radio'}" name="nrSport" value="${s}" ${i === 0 || (multi && i === 1) ? 'checked' : ''}/>${pretty(s)}</label>`).join('');
-      $('nrParams').innerHTML = k === 'evolution'
-        ? `<label>Players <input id="nrPop" type="number" value="256" step="2" min="16" /></label>
-           <label>Seasons <input id="nrSeasons" type="number" value="200" min="1" /></label>
-           <label>Swiss rounds per season <input id="nrRounds" type="number" value="8" min="1" max="32" /></label>`
-        : `<label>Updates <input id="nrUpdates" type="number" value="3000" min="1" /></label>
-           <label>Parallel games per sport <input id="nrEnvs" type="number" value="1024" min="64" step="64" /></label>`;
-      $('nrNote').textContent = k === 'evolution'
-        ? 'About 20-30 s per season with 256 players on this laptop; longer once rallies get going.'
-        : 'About 1.8 s per update per sport on this laptop (3000 updates ≈ 1.5 h per sport).';
-      const fill = () => {
-        if (!nameTouched) name.value = `${sportsSel().join('-').replace(/_/g, '')}-${k === 'evolution' ? 'evo' : k}-${stamp}`;
-      };
-      f.querySelectorAll('#nrSports input').forEach((x) => ((x as HTMLInputElement).onchange = fill));
-      fill();
+      <div class="nr-head"><b>New ${prettySport(this.sport).toLowerCase()} tournament</b><button id="nrClose">✕</button></div>
+      <label>Name <input id="nrName" value="${this.sport.replace('_', '')}-${stamp}" /></label>
+      <label>Seasons to play now <input id="nrSeasons" type="number" value="50" min="1" /></label>
+      <div class="nr-hint">you can always play more later, with different settings</div>
+      <div class="nr-sep"></div>
+      ${this.fieldsHtml({}, true)}
+      <div class="nr-foot"><button id="nrStart" class="primary">Start tournament</button></div>`;
+    f.querySelector<HTMLButtonElement>('#nrClose')!.onclick = () => (f.hidden = true);
+    f.querySelector<HTMLButtonElement>('#nrStart')!.onclick = () => {
+      const name = f.querySelector<HTMLInputElement>('#nrName')!.value;
+      const seasons = Number(f.querySelector<HTMLInputElement>('#nrSeasons')!.value);
+      this.send({ type: 'start_run', spec: { name, sport: this.sport, seasons, ...this.collect() } });
+      this.selected = name;
+      f.hidden = true;
     };
-    kind.onchange = draw;
-    draw();
-    $('nrClose').onclick = () => (f.hidden = true);
-    $('nrStart').onclick = () => {
-      const k = kind.value;
-      const num = (id: string) => Number(f.querySelector<HTMLInputElement>(`#${id}`)?.value);
-      const spec = k === 'evolution'
-        ? { kind: 'evolution', sports: sportsSel(), name: name.value, pop: num('nrPop'), seasons: num('nrSeasons'), rounds: num('nrRounds') }
-        : { kind: 'ppo', sports: sportsSel(), name: name.value, updates: num('nrUpdates'), num_envs: num('nrEnvs') };
-      this.send({ type: 'start_run', spec });
-      this.selected = name.value;
+  }
+
+  private openContinue(r: Run) {
+    const f = this.form;
+    f.hidden = false;
+    f.innerHTML = `
+      <div class="nr-head"><b>Play more seasons of ${r.name}</b><button id="nrClose">✕</button></div>
+      <label>More seasons <input id="nrSeasons" type="number" value="50" min="1" /></label>
+      <div class="nr-hint">continues from season ${r.progress?.done ?? 0}; change any setting below for these seasons</div>
+      <div class="nr-sep"></div>
+      ${this.fieldsHtml(r.meta, false)}
+      <div class="nr-foot"><button id="nrStart" class="primary">Play</button></div>`;
+    f.querySelector<HTMLButtonElement>('#nrClose')!.onclick = () => (f.hidden = true);
+    f.querySelector<HTMLButtonElement>('#nrStart')!.onclick = () => {
+      const seasons = Number(f.querySelector<HTMLInputElement>('#nrSeasons')!.value);
+      this.send({ type: 'continue_run', spec: { name: r.name, seasons, ...this.collect() } });
       f.hidden = true;
     };
   }

@@ -182,3 +182,11 @@ button.danger { color: #c2410c; border-color: rgba(194, 65, 12, 0.3) !important;
 .nr-label { color: var(--muted); margin-bottom: 2px; }
 .nr-note { font-size: 11px; color: var(--muted); }
 .nr-foot { display: flex; justify-content: flex-end; }
+
+#topnav select { border: 0; font-weight: 600; padding: 4px 6px; margin-right: 4px; background: transparent; }
+#topnav a { cursor: pointer; }
+.dot.paused { background: #d9a03f; }
+.nr-hint { font-size: 10px; color: var(--muted); margin: -6px 0 2px; }
+.nr-sep { height: 1px; background: var(--line); margin: 2px 0; }
+#newRun { max-height: calc(100vh - 80px); overflow-y: auto; }
+.seg-hist { margin-bottom: 10px; }
