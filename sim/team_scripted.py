@@ -531,14 +531,16 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key):
     me = pos[hc]
     d_rim = jnp.linalg.norm(basket - me)
     press = te.shot_pressure(sp, pos, pz, hc, is_opp)
-    val = jnp.where(te.inside_arc(sp, me), 1, 2)
+    # a 2-pointer only with room to spare: the jump carries the shooter on a little
+    two = lambda q: ~te.inside_arc(sp, q + 0.4 * _unit(basket - q))
+    val = jnp.where(two(me), 2, 1)
     ev_shot = make_chance(sp, d_rim, press) * val
     clearing = st.clear & attack
     recv = me_pos + vel[mine] * 0.4
     d_pass = jnp.linalg.norm(recv - me, axis=1)
     lane = jax.vmap(lambda r: _seg_dist(me, r, pos[opp]).min())(recv)
     open_r = jnp.linalg.norm(recv[:, None] - pos[opp][None], axis=-1).min(1)
-    r_val = jnp.where(te.inside_arc(sp, recv), 1, 2)
+    r_val = jnp.where(two(recv), 2, 1)
     r_ev = make_chance(sp, jnp.linalg.norm(basket - recv, axis=1), jnp.clip((1.6 - open_r) / 1.0, 0.0, 1.0)) * r_val
     can_pass = (lane > 0.8) & (d_pass > 2.0) & (d_pass < 9.0) & (mine != hc)
     p_score = jnp.where(can_pass, jnp.where(clearing, jnp.where(r_val == 2, open_r, -9.0), r_ev), -9.0)
