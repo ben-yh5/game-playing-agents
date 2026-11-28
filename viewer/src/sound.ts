@@ -1,7 +1,7 @@
 // Procedural sound effects (Web Audio, no audio files): every sound is synthesised
 // into a buffer at start-up, played through a 3D panner at the event's position, and
 // heard from the camera. A generated room impulse gives the indoor-hall reverb.
-// Ball contacts, bounces, net, shoe squeaks and soft applause; no voices.
+// Ball contacts, bounces and the net only.
 import * as THREE from 'three';
 
 type Synth = (t: number, rnd: () => number) => number;
@@ -63,14 +63,6 @@ const RECIPES: Record<string, [number, () => Synth]> = {
     const rustle = noiseBurst(0.05, 1400, 300);
     return mix(noiseBurst(0.002, 8000, 2000), ring(1900, 0.01, 0.3), (t, r) => 0.5 * rustle(t, r));
   }],
-  // sneaker squeak on a hard court: a chirp with fast vibrato
-  squeak: [0.16, () => (t) => {
-    const env = Math.sin(Math.PI * Math.min(t / 0.16, 1)) ** 2;
-    const f = 1700 + 900 * (t / 0.16) + 120 * Math.sin(2 * Math.PI * 45 * t);
-    return 0.25 * env * Math.sin(2 * Math.PI * f * t + 3 * Math.sin(2 * Math.PI * 90 * t));
-  }],
-  // one hand clap (applause is many of these)
-  clap: [0.06, () => mix(noiseBurst(0.008, 3200, 700), noiseBurst(0.02, 1800, 400))],
 };
 
 const VARIANTS = 4;
@@ -81,7 +73,6 @@ export class Sound {
   private out!: GainNode;
   private wet!: GainNode;
   private buffers = new Map<string, AudioBuffer[]>();
-  private squeakCool = [0, 0];
 
   /** browsers only allow audio after a user gesture */
   start() {
@@ -185,33 +176,15 @@ export class Sound {
     src.start(ctx.currentTime + delay);
   }
 
-  /** soft applause from around the court after a point */
-  applause(center: THREE.Vector3, strength: number) {
-    const n = Math.round(18 + 40 * strength);
-    for (let i = 0; i < n; i++) {
-      const at = center.clone().add(new THREE.Vector3((Math.random() - 0.5) * 30, 2, (Math.random() - 0.5) * 24));
-      const start = 0.25 + Math.random() * (0.6 + 1.6 * strength);
-      this.play('clap', at, 0.12 + 0.1 * Math.random(), 0.8 + Math.random() * 0.5, start);
-    }
-  }
-
-  /** occasional shoe squeak when a player brakes or cuts hard */
-  maybeSqueak(i: number, at: THREE.Vector3, accel: number, dt: number) {
-    this.squeakCool[i] = Math.max(0, this.squeakCool[i] - dt);
-    if (accel > 7 && this.squeakCool[i] === 0 && Math.random() < 0.35) {
-      this.play('squeak', at, 0.35, 0.9 + Math.random() * 0.3);
-      this.squeakCool[i] = 0.7;
-    }
-  }
 }
 
 /** which sounds a sport uses */
 export function soundsFor(sport: string) {
-  if (sport === 'tennis') return { hit: 'tennisHit', bounce: 'tennisBounce', squeak: true };
-  if (sport === 'badminton') return { hit: 'shuttleHit', bounce: 'shuttleLand', squeak: true };
-  if (sport === 'pickleball') return { hit: 'pickleHit', bounce: 'pickleBounce', squeak: true };
-  if (sport === 'table_tennis') return { hit: 'ttHit', bounce: 'ttTable', squeak: false };
-  if (sport.startsWith('soccer')) return { hit: 'kick', bounce: 'ballThud', squeak: true };
-  if (sport.startsWith('volleyball')) return { hit: 'volleyHit', bounce: 'ballThud', squeak: false };
-  return { hit: 'tennisHit', bounce: 'tennisBounce', squeak: false };
+  if (sport === 'tennis') return { hit: 'tennisHit', bounce: 'tennisBounce' };
+  if (sport === 'badminton') return { hit: 'shuttleHit', bounce: 'shuttleLand' };
+  if (sport === 'pickleball') return { hit: 'pickleHit', bounce: 'pickleBounce' };
+  if (sport === 'table_tennis') return { hit: 'ttHit', bounce: 'ttTable' };
+  if (sport.startsWith('soccer')) return { hit: 'kick', bounce: 'ballThud' };
+  if (sport.startsWith('volleyball')) return { hit: 'volleyHit', bounce: 'ballThud' };
+  return { hit: 'tennisHit', bounce: 'tennisBounce' };
 }

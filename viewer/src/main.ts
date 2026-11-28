@@ -387,7 +387,6 @@ function cueFor(i: number, T: number): HitCue | null {
 }
 
 let soundT = 0;
-const prevVel = [new THREE.Vector2(), new THREE.Vector2()];
 
 function eventSounds(from: number, to: number) {
   const kit = soundsFor(builtSport);
@@ -402,10 +401,6 @@ function eventSounds(from: number, to: number) {
       sound.play(name, pos, 0.7);
     } else if (kind === 'net' || kind === 'cord') {
       sound.play(kind, pos, 0.8);
-    } else if (kind === 'point' || kind === 'match_over') {
-      const since = pb.lastBefore('serve', e.t)?.t ?? e.t - 5;
-      const rally = pb.between(since, e.t).filter((x) => x.type === 'hit').length;
-      sound.applause(new THREE.Vector3(), kind === 'match_over' ? 1.5 : Math.min(1, rally / 14));
     }
   }
 }
@@ -437,15 +432,7 @@ function frame() {
     }
     // sounds for whatever the playhead just passed (not while scrubbing or at high speed)
     const dT = T - soundT;
-    if (pb.playing && dT > 0 && dT < 0.5 && pb.speed <= 2) {
-      eventSounds(soundT, T);
-      if (soundsFor(builtSport).squeak && s.ph === 1)
-        for (const i of [0, 1]) {
-          const v = new THREE.Vector2(s.p[i][3], s.p[i][4]);
-          sound.maybeSqueak(i, playerPos[i], v.distanceTo(prevVel[i]) / dT, dT);
-          prevVel[i].copy(v);
-        }
-    }
+    if (pb.playing && dT > 0 && dT < 0.5 && pb.speed <= 2) eventSounds(soundT, T);
     soundT = T;
     sound.setListener(camera);
 
