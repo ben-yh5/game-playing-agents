@@ -6,6 +6,11 @@ marks and what the keeper does; volleyball picks who receives, sets, attacks and
 Every player plays to its own body: its reach (height, arm span) and its strong side (it
 sets the ball up on its kicking foot or hitting arm); the tallest player blocks (volleyball)
 and crashes the boards (basketball).
+
+A style (STYLES, one (S,) array in [0, 1] per team) changes how a team plays: 0.5 is about the
+default bot, 0 and 1 are the human extremes of each dimension, and each costs something at both
+ends. Styled teams also move more like people: off the ball they stand still within DEADBAND of
+their spot and jog (JOG of top speed) when the play is far away. style=None is the original bot.
 """
 import jax
 import jax.numpy as jnp
@@ -16,6 +21,17 @@ from .team_sports import TeamSport
 G = te.G
 PLAN_DT = 0.05
 ATTACK_Z = 3.15        # spike contact height: a downward hit over the net needs ~3 m
+# styled teams: off the ball, stand still this close to the target spot (basketball: none, it
+# made the offence clearly worse: spacers that stop short get the ball stolen more)
+DEADBAND = {"soccer": 0.25, "volleyball": 0.12, "basketball": 0.0}
+JOG = 0.6              # ... and jog at this share of top speed when the ball is far away
+
+# style dimensions by TeamSport.kind; each is a share in [0, 1] (see the *_action docstrings)
+STYLES = {
+    "soccer": ("pressing", "directness", "shooting_range", "width", "line_height", "dribbling"),
+    "volleyball": ("serve_power", "risk", "attack_power", "defense_depth"),
+    "basketball": ("three_point", "pace", "passing", "def_pressure", "crash_boards"),
+}
 
 
 def idle_action(sp: TeamSport):
@@ -26,13 +42,40 @@ def random_action(sp: TeamSport, key):
     return jax.random.uniform(key, (sp.n, te.ACT_DIM), minval=-1.0, maxval=1.0)
 
 
-def team_action(sp: TeamSport, st: te.State, team: int, key):
-    """(N, ACT_DIM) actions for `team`'s players."""
+def team_action(sp: TeamSport, st: te.State, team: int, key, style=None):
+    """(N, ACT_DIM) actions for `team`'s players; style: (len(STYLES[sp.kind]),) in [0, 1], or None."""
     if sp.kind == "soccer":
-        return soccer_action(sp, st, team, key)
+        return soccer_action(sp, st, team, key, style)
     if sp.kind == "basketball":
-        return basketball_action(sp, st, team, key)
-    return volleyball_action(sp, st, team, key)
+        return basketball_action(sp, st, team, key, style)
+    return volleyball_action(sp, st, team, key, style)
+
+
+def _styler(sp: TeamSport, style):
+    """S(name, lo, mid, hi): the style value mapped piecewise-linearly 0 -> lo, 0.5 -> mid,
+    1 -> hi; just mid (the original constant) without a style."""
+    names = STYLES[sp.kind]
+
+    def S(name, lo, mid, hi):
+        if style is None:
+            return mid
+        return jnp.interp(style[names.index(name)], jnp.array([0.0, 0.5, 1.0]), jnp.array([lo, mid, hi]))
+    return S
+
+
+def _steer(sp: TeamSport, targets, pos, style, active, d_ball):
+    """Desired velocity toward the targets. Styled teams: players not `active` (on the ball,
+    or racing for it) stand still within DEADBAND of their spot and jog when the ball is far."""
+    off = targets - pos
+    des = off * 3.0 / sp.p_vmax
+    if style is None:
+        return des
+    d = jnp.linalg.norm(off, axis=1, keepdims=True)
+    slack = jnp.where(active[:, None], 0.0, DEADBAND[sp.kind])
+    des = des * jnp.maximum(d - slack, 0.0) / (d + 1e-9)
+    cap = jnp.where(active, 1.0, jnp.interp(d_ball, jnp.array([6.0, 12.0]), jnp.array([1.0, JOG])))
+    n = jnp.linalg.norm(des, axis=1)
+    return des * jnp.minimum(1.0, cap / (n + 1e-9))[:, None]
 
 
 def _enc(x, lo, hi):
@@ -68,14 +111,24 @@ def _kick(a, speed, elev_deg, d, vmin, vmax, emin, emax):
 # ---------------------------------------------------------------------------
 # soccer
 
-def soccer_action(sp: TeamSport, st: te.State, team: int, key):
+def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     """Roles each decision: the outfield player who reaches the ball first presses it; the
     other outfield player supports (attacking: wide and ahead of the ball; defending: marks the
     most dangerous opponent goal-side); the keeper (3v3) guards the line between ball and goal.
     On the ball: shoot if in range with an open lane, pass to the open teammate when pressed or
     when a teammate is clearly better placed, else dribble with small touches away from
-    pressure."""
+    pressure.
+
+    Style (0 / 1):
+      pressing        sit off: the presser jogs and only engages in its own half, rarely tackles /
+                      chase everywhere, tackle often, the supporter doubles up on the ball
+      directness      only safe passes, sideways is fine / forward passes into tight lanes, early
+      shooting_range  shoot only from close in with a clear lane / from 18 m through traffic
+      width           support narrow, near the ball / hug the touchline
+      line_height     deep: mark loosely goal-side, keeper on the line / tight marking, sweeper keeper
+      dribbling       pass as soon as anyone is near / carry it with longer touches until challenged"""
     N = sp.n
+    S = _styler(sp, style)
     pos, vel, ball, bvel, mine, opp = _frame(sp, st, team)
     keeper = te.keeper_mask(sp)
     k1, k2, k3 = jax.random.split(key, 3)
@@ -107,7 +160,7 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key):
     hd = jnp.linalg.norm(ball[:2] - me)
     d_opp = jnp.linalg.norm(pos[opp] - ball[:2], axis=1)
     near_opp = pos[opp][jnp.argmin(d_opp)]
-    pressure = d_opp.min() < 3.0
+    pressure = d_opp.min() < S("dribbling", 4.5, 3.0, 1.5)
     opp_reach = jnp.where(keeper[opp], 1.0, 0.45)
 
     # shot: the most open aim point across the goal mouth
@@ -116,8 +169,9 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key):
     lane = jax.vmap(lambda t: (_seg_dist(ball[:2], t, pos[opp]) - opp_reach).min())(aims)
     bi = jnp.argmax(lane - 0.05 * jnp.abs(ys))
     d_goal = jnp.linalg.norm(goal_them - ball[:2])
-    shoot_range = 12.0 if sp.keeper else 6.0
-    shoot = ((d_goal < shoot_range) & (lane[bi] > (0.3 if sp.keeper else 0.45))) | (d_goal < 2.5)
+    r0, l0 = (12.0, 0.3) if sp.keeper else (6.0, 0.45)
+    shoot_range = S("shooting_range", 0.6 * r0, r0, 1.5 * r0)
+    shoot = ((d_goal < shoot_range) & (lane[bi] > S("shooting_range", l0 + 0.2, l0, l0 - 0.1))) | (d_goal < 2.5)
     v_shot = 24.0 if sp.keeper else 18.0
     z_aim = 0.35 * sp.goal_h
     d_shot = jnp.linalg.norm(aims[bi] - ball[:2])
@@ -128,13 +182,13 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key):
     recv = pos[mine] + vel[mine] * 0.5
     d_pass = jnp.linalg.norm(recv - ball[:2], axis=1)
     lane_p = jax.vmap(lambda r: (_seg_dist(ball[:2], r, pos[opp]) - 0.5).min())(recv)
-    lane_ok = lane_p > 0.4 + 0.05 * d_pass
+    lane_ok = lane_p > S("directness", 0.7, 0.4, 0.2) + 0.05 * d_pass
     open_r = jnp.linalg.norm(recv[:, None] - pos[opp][None], axis=-1).min(1)
-    value = (0.3 * (recv[:, 0] - ball[0]) + jnp.minimum(open_r, 5.0) - jnp.where(lane_ok, 0.0, 3.0)
+    value = (S("directness", 0.0, 0.3, 0.7) * (recv[:, 0] - ball[0]) + jnp.minimum(open_r, 5.0) - jnp.where(lane_ok, 0.0, 3.0)
              - jnp.where(d_pass < 3.0, 3.0, 0.0) - jnp.where(recv[:, 0] < -sp.half + 6.0, 4.0, 0.0)
              - jnp.where((jnp.arange(N) == pj) | keeper[mine], 100.0, 0.0))
     bj = jnp.argmax(value)
-    advanced = (recv[bj, 0] > ball[0] + 3.0) & (open_r[bj] > 3.0)
+    advanced = (recv[bj, 0] > ball[0] + S("directness", 6.0, 3.0, 1.5)) & (open_r[bj] > 3.0)
     kickoff = st.last_touch < 0                  # the kick-off goes to a teammate
     do_pass = (value[bj] > 0.0) & (pressure | advanced | kickoff | jax.random.bernoulli(k1, 0.05)) & ~shoot
     chip = do_pass & ~lane_ok[bj]
@@ -145,7 +199,7 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key):
     away = _unit(ball[:2] - near_opp) * jnp.clip((3.0 - d_opp.min()) / 3.0, 0.0, 1.0) * 1.2
     board = jnp.array([0.0, -jnp.sign(ball[1]) * jnp.clip((jnp.abs(ball[1]) - (sp.hw - 1.5)) / 1.5, 0.0, 1.0)])
     d_drib = _unit(_unit(goal_them - ball[:2]) + away + 1.5 * board)
-    v_drib = jnp.clip(jnp.linalg.norm(vel[pm]) + 1.8, 3.0, 7.0)
+    v_drib = jnp.clip(jnp.linalg.norm(vel[pm]) + S("dribbling", 1.2, 1.8, 2.6), 3.0, 7.0)
 
     kdir = jnp.where(shoot, aims[bi] - ball[:2], jnp.where(do_pass, recv[bj] - ball[:2], d_drib))
     # near our own goal, only ever play it upfield
@@ -162,26 +216,37 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key):
     # defending: come at the ball from the goal side
     p_target = jnp.where(attack, p_target, jnp.where(hd > 1.5, p_int[pm] + _unit(goal_us - p_int[pm]) * 0.3,
                                                       ball[:2] + _unit(goal_us - ball[:2]) * 0.55))
+    sit_off = jnp.array(False)
+    if style is not None:
+        # a low press only engages in its own half: further up it holds off, goal-side
+        sit_off = ~attack & (ball[0] > S("pressing", -4.0, sp.half, sp.half)) & (hd > 1.5)
+        p_target = jnp.where(sit_off, ball[:2] + _unit(goal_us - ball[:2]) * 3.0, p_target)
     can_kick = (hd < sp.reach_r * 0.95 + 0.95 * ar[pm]) & (ball[2] < 1.7 + sp.reach_z * (hs[pm] - 1.0)) & ~held
     tackle = (~attack & ~can_kick & (hd < sp.tackle_r * 0.9) & (ball[2] < 0.4) & (st.p_recover[pm] <= 0)
-              & (jnp.linalg.norm(pos[carrier] - ball[:2]) < 1.0) & jax.random.bernoulli(k2, 0.3))
+              & (jnp.linalg.norm(pos[carrier] - ball[:2]) < 1.0) & jax.random.bernoulli(k2, S("pressing", 0.1, 0.3, 0.6))
+              & ~sit_off)
     a_press = a_press.at[3].set(jnp.where(can_kick, 1.0, -1.0)).at[2].set(jnp.where(tackle, 1.0, -1.0))
     a_press = jnp.where(tackle, a_press.at[4].set(_enc(8.0, vmin, te.TACKLE_VMAX)), a_press)
 
     # supporting: wide and ahead of the ball, or at the far post near goal
     sy = -jnp.where(ball[1] >= 0, 1.0, -1.0)
     s_att = jnp.where(ball[0] > sp.half - 6.0, jnp.array([sp.half - 2.5, 1.8 * sy]),
-                      jnp.array([jnp.clip(ball[0] + 4.0, -sp.half + 2.0, sp.half - 2.5), sy * sp.hw * 0.45]))
+                      jnp.array([jnp.clip(ball[0] + 4.0, -sp.half + 2.0, sp.half - 2.5),
+                                 sy * sp.hw * S("width", 0.15, 0.45, 0.8)]))
     s_att = jnp.where(held & attack, jnp.array([-sp.half + 6.0, sy * sp.hw * 0.5]), s_att)
     # marking: goal-side of the most dangerous opponent who isn't on the ball
     danger = jnp.linalg.norm(pos[opp] - goal_us, axis=1) + jnp.where(opp == carrier, 100.0, 0.0) \
         + jnp.where(keeper[opp], 200.0, 0.0)
     mark = pos[opp][jnp.argmin(danger)]
-    s_def = mark + _unit(goal_us - mark) * 1.5
+    s_def = mark + _unit(goal_us - mark) * S("line_height", 3.0, 1.5, 0.6)
     if not sp.keeper:
         # no keeper: the second defender drops back to cover the goal instead of marking
         d_us = jnp.linalg.norm(ball[:2] - goal_us)
         s_def = goal_us + _unit(ball[:2] - goal_us) * jnp.clip(0.35 * d_us, 1.2, 3.0)
+    if style is not None:
+        # a high press sends the supporter at the ball too, leaving its man
+        dbl = jnp.clip(2.0 * style[STYLES["soccer"].index("pressing")] - 1.0, 0.0, 1.0)
+        s_def = s_def + dbl * (ball[:2] + _unit(goal_us - ball[:2]) * 1.0 - s_def)
     s_target = jnp.where(attack, s_att, s_def)
 
     # keeper: on the ball-goal line; to where a shot will cross the line; claims balls in the area
@@ -190,7 +255,9 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key):
     if sp.keeper:
         km = mine[0]
         kme = pos[km]
-        guard = goal_us + _unit(ball[:2] - goal_us) * jnp.clip(0.1 * jnp.linalg.norm(ball[:2] - goal_us), 0.7, 2.0)
+        kf = S("line_height", 0.5, 1.0, 1.8)
+        guard = goal_us + _unit(ball[:2] - goal_us) * jnp.clip(0.1 * kf * jnp.linalg.norm(ball[:2] - goal_us),
+                                                               0.7 * kf, 2.0 * kf)
         guard = guard.at[1].set(jnp.clip(guard[1], -(sp.goal_w / 2 + 0.2), sp.goal_w / 2 + 0.2))
         t_line = (ball[0] + sp.half) / jnp.maximum(-bvel[0], 1e-3)
         y_line = ball[1] + bvel[1] * t_line
@@ -219,7 +286,11 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key):
         targets = targets.at[0].set(k_target)
     lim = jnp.array([sp.half - sp.p_r, sp.hw - sp.p_r])
     targets = jnp.clip(targets, -lim, lim)
-    des = (targets - pos[mine]) * 3.0 / sp.p_vmax
+    des = _steer(sp, targets, pos[mine], style, (j == pj) | keeper[mine], jnp.linalg.norm(pos[mine] - ball[:2], axis=1))
+    if style is not None:
+        # a low press jogs at the ball when it doesn't have it
+        cap = jnp.where((j == pj) & ~attack, S("pressing", JOG, 1.0, 1.0), 1.0)
+        des = des * jnp.minimum(1.0, cap / (jnp.linalg.norm(des, axis=1) + 1e-9))[:, None]
     acts = jnp.where((j == pj)[:, None], a_press[None], jnp.zeros(te.ACT_DIM).at[3].set(-1.0)[None])
     if sp.keeper:
         acts = acts.at[0].set(a_keep)
@@ -271,14 +342,21 @@ def _descent(traj, ts, h, x_max=0.0):
     return hit.any(), ts[k], traj[k, :2]
 
 
-def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
+def volleyball_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     """Pass -> set -> attack, with roles by who is free: whoever is closer to where the ball
     comes down receives, the partner sets from ~1.5 m off the net, the passer approaches and
     jumps to attack the open part of the court. Defending, the player nearer the net blocks
     (jumping when the opposing attacker jumps) and the other defends deep. The server mixes
     float and jump serves (each with its own toss) at random deep targets. Balls heading
-    clearly out are left."""
+    clearly out are left.
+
+    Style (0 / 1):
+      serve_power    mostly soft float serves / mostly jump serves, struck harder (more errors)
+      risk           aim well inside the lines / at the lines (serves and attacks)
+      attack_power   mostly placed shots and tips into the open court / spike as hard as possible
+      defense_depth  the back defender plays up (short balls) / deep on the end line (hard hits)"""
     N = sp.n
+    S = _styler(sp, style)
     pos, vel, ball, bvel, mine, opp = _frame(sp, st, team)
     hs, ar, hand = te.scale(st.body), te.arm(st.body), st.body[:, 2]
     team_of = lambda i: jnp.clip(i, 0) // N
@@ -334,11 +412,16 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
                              jnp.linspace(vmin, jnp.minimum(vmax, 15.0), 14), jnp.linspace(50.0, 86.0, 10), False,
                              apex=jnp.where(touches == 0, 4.5, 4.8))
     cands = jnp.array([[2.5, -2.8], [2.5, 2.8], [5.0, -3.0], [5.0, 3.0], [7.0, -2.5], [7.0, 2.5], [6.0, 0.0]])
+    if style is not None:
+        # risk: wider, and the deep spots deeper
+        cands = cands * jnp.array([1.0, S("risk", 0.75, 1.0, 1.2)]) \
+            + jnp.where(cands[:, :1] > 5.5, S("risk", -0.8, 0.0, 0.6), 0.0) * jnp.array([1.0, 0.0])
     spread = jnp.linalg.norm(cands[:, None] - pos[opp][None], axis=-1).min(1)
     spread = spread + 0.3 * jax.random.uniform(k1, (cands.shape[0],))
     # the most open spot, or failing that (a lower contact can't hit short) the most open deep one
     spike_plan = lambda at: _plan(sp, ball, _unit(at - ball[:2]), jnp.linalg.norm(at - ball[:2]), sp.ball_r,
-                                  jnp.linspace(0.45, 0.97, 6) * vmax, jnp.linspace(-45.0, 25.0, 15), True, w_speed=0.15)
+                                  jnp.linspace(S("attack_power", 0.3, 0.45, 0.55), 0.97, 6) * vmax,
+                                  jnp.linspace(-45.0, 25.0, 15), True, w_speed=S("attack_power", 0.0, 0.15, 0.25))
     at_a = cands[jnp.argmax(spread)]
     at_d = cands[jnp.argmax(spread - jnp.where(cands[:, 0] < 5.0, 100.0, 0.0))]
     sa, ea, oka = spike_plan(at_a)
@@ -352,6 +435,16 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     third = touches == 2
     # a pass that cannot reach the set spot goes over instead on the 3rd touch only
     spike = third & ok3 & airborne
+    if style is not None:
+        # a soft attacker (chosen once per point) places a shot over the block into the open spot
+        tip_p = jnp.clip(0.8 * (1.0 - 2.0 * style[STYLES["volleyball"].index("attack_power")]), 0.0, 1.0)
+        tip = jax.random.bernoulli(jax.random.fold_in(jax.random.PRNGKey(team + 2), st.point_idx), tip_p)
+        sp5, el5, ok5 = _plan(sp, ball, _unit(at_a - ball[:2]), jnp.linalg.norm(at_a - ball[:2]), sp.ball_r,
+                              jnp.linspace(vmin, jnp.minimum(vmax, 12.0), 10), jnp.linspace(15.0, 60.0, 8), True)
+        tip = third & tip & ok5
+        spike = spike & ~tip
+        sp4, el4 = jnp.where(tip, sp5, sp4), jnp.where(tip, el5, el4)
+        deep = jnp.where(tip, at_a - ball[:2], deep)
     t_speed = jnp.where(third, jnp.where(spike, sp3, sp4), sp12)
     t_elev = jnp.where(third, jnp.where(spike, el3, el4), el12)
     t_dir = jnp.where(third, jnp.where(spike, dir3, _unit(deep)), dir12)
@@ -388,7 +481,8 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     b_target = jnp.array([-0.5, block_y])
     opp_jump = ((st.p_z[opp] > 0.12) & (pos[opp][:, 0] < 1.8) & (pos[opp][:, 0] > -1.0)).any()
     block_jump = opp_side & (opp_touch == 2) & opp_jump
-    d_target = jnp.array([-5.5, jnp.clip(-0.5 * block_y, -2.5, 2.5)])
+    depth = S("defense_depth", -4.0, -5.5, -7.0)
+    d_target = jnp.array([depth, jnp.clip(-0.5 * block_y, -2.5, 2.5)])
 
     in_rally_mine = coming & ~leave
     targets = jnp.where((j == blocker)[:, None], b_target[None], d_target[None])
@@ -399,11 +493,11 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     t_mine = jnp.where(((touches == 2) & (j == toucher))[:, None], a_target[None], t_mine)
     targets = jnp.where(in_rally_mine, t_mine, targets)
     # serve receive: both back until the serve is struck
-    srv_rcv = jnp.stack([jnp.array([-5.5, 2.0 - 4.0 * k / max(N - 1, 1)]) for k in range(N)])
+    srv_rcv = jnp.stack([jnp.array([depth, 2.0 - 4.0 * k / max(N - 1, 1)]) for k in range(N)])
     serving = st.kick_team == team
     targets = jnp.where((st.phase == te.SET) & ~serving, srv_rcv, targets)
     targets = targets.at[:, 0].set(jnp.minimum(targets[:, 0], -0.5))      # stay off the net
-    des = (targets - me) * 3.0 / sp.p_vmax
+    des = _steer(sp, targets, me, style, (j == toucher) | (mine == attacker), jnp.zeros(N))
     jump = jnp.where(in_rally_mine, (j == toucher) & jump_now[toucher] & (touches == 2),
                      (j == blocker) & block_jump) & (me[:, 0] < -0.42)
     # don't drift into the net on a block jump
@@ -415,9 +509,10 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     # serve: float or jump at a random deep target, chosen once per point
     kp = jax.random.fold_in(jax.random.PRNGKey(team), st.point_idx)
     kj, kx, ky = jax.random.split(kp, 3)
-    jump_srv = jax.random.bernoulli(kj, 0.5)
-    sx = jax.random.uniform(kx, (), minval=4.0, maxval=7.2)
-    sy = jax.random.uniform(ky, (), minval=-3.2, maxval=3.2)
+    jump_srv = jax.random.bernoulli(kj, S("serve_power", 0.1, 0.5, 0.9))
+    sx = jax.random.uniform(kx, (), minval=4.0, maxval=S("risk", 6.2, 7.2, 7.8))
+    y_max = S("risk", 2.4, 3.2, 3.75)
+    sy = jax.random.uniform(ky, (), minval=-y_max, maxval=y_max)
     s = st.server - team * N
     s_ok = serving & (st.phase == te.SET)
     zs = sp.serve_z * hs[mine[jnp.clip(s, 0, N - 1)]] + st.p_z[mine[jnp.clip(s, 0, N - 1)]]
@@ -427,8 +522,9 @@ def volleyball_action(sp: TeamSport, st: te.State, team: int, key):
     sd = jnp.array([sx, sy]) - contact[:2]
     # without topspin a hard serve flies long: the fastest one that lands at the target
     v_srv, se, _ = _plan(sp, contact, _unit(sd), jnp.linalg.norm(sd), sp.ball_r,
-                         jnp.linspace(sp.serve_vmin + 1.0, svmax * jnp.where(jump_srv, 0.95, 0.8), 8),
-                         jnp.linspace(sp.serve_elev_min, sp.serve_elev_max, 28), True, w_speed=0.05)
+                         jnp.linspace(sp.serve_vmin + 1.0, svmax * jnp.where(jump_srv, S("serve_power", 0.85, 0.95, 1.0),
+                                                                             S("serve_power", 0.7, 0.8, 0.9)), 8),
+                         jnp.linspace(sp.serve_elev_min, sp.serve_elev_max, 28), True, w_speed=S("serve_power", 0.0, 0.05, 0.2))
     a_srv = _kick(jnp.zeros(te.ACT_DIM), v_srv, se, sd, sp.serve_vmin, svmax, sp.serve_elev_min, sp.serve_elev_max)
     # a jump serve: toss high, then take off ~0.3 s before the ball comes down to the jumping hand
     zj = sp.serve_z * hs[mine[jnp.clip(s, 0, N - 1)]] + 0.55
@@ -500,7 +596,7 @@ def _throw(a, vel_world, own_v, vmin, vmax, emin, emax):
     return _kick(a, s, elev, v[:2], vmin, vmax, emin, emax)
 
 
-def basketball_action(sp: TeamSport, st: te.State, team: int, key):
+def basketball_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     """3x3 half court, everything in the world frame (both teams attack the one basket).
 
     With the ball: clear it behind the arc first when the rules ask (pass to a teammate who is
@@ -513,8 +609,16 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key):
     Defence is man-to-man (player k of each team guards the other team's player k): on the ball
     between the man and the basket, reaching for steals now and then and jumping to contest
     shots; off the ball sagging toward the basket and the ball, and the nearest helper steps
-    in when a driver gets past his man."""
+    in when a driver gets past his man.
+
+    Style (0 / 1):
+      three_point   passes up threes for drives and mid-range / hunts threes, even contested
+      pace          early in the shot clock waits for a very good look / takes the first decent one
+      passing       keeps it unless a pass is much better / swings it into tighter lanes
+      def_pressure  sags off and rarely reaches / plays up tight and reaches for steals often
+      crash_boards  everyone gets back on a shot / all three crash the offensive glass"""
     N = sp.n
+    S = _styler(sp, style)
     pos, vel, pz = st.p_pos, st.p_vel, st.p_z
     ball, bvel = st.ball_pos, st.ball_vel
     mine = jnp.arange(team * N, team * N + N)
@@ -554,22 +658,34 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key):
     two = lambda q: ~te.inside_arc(sp, q + 0.4 * _unit(basket - q))
     val = jnp.where(two(me), 2, 1)
     ev_shot = make_chance(sp, d_rim, press) * val
+    if style is not None:
+        # shot selection: threes look better (or worse), mid-range jumpers the other way
+        tilt = lambda v, d: jnp.where(v == 2, S("three_point", -0.25, 0.0, 0.2),
+                                      jnp.where(d < 2.0, 0.0, S("three_point", 0.1, 0.0, -0.15)))
+        ev_shot = ev_shot + tilt(val, d_rim)
     clearing = st.clear & attack
     recv = me_pos + vel[mine] * 0.4
     d_pass = jnp.linalg.norm(recv - me, axis=1)
     lane = jax.vmap(lambda r: _seg_dist(me, r, pos[opp]).min())(recv)
+    d_recv = jnp.linalg.norm(basket - recv, axis=1)
     open_r = jnp.linalg.norm(recv[:, None] - pos[opp][None], axis=-1).min(1)
     r_val = jnp.where(two(recv), 2, 1)
-    r_ev = make_chance(sp, jnp.linalg.norm(basket - recv, axis=1), jnp.clip((1.6 - open_r) / 1.0, 0.0, 1.0)) * r_val
-    can_pass = (lane > 0.8) & (d_pass > 2.0) & (d_pass < 9.0) & (mine != hc)
+    r_ev = make_chance(sp, d_recv, jnp.clip((1.6 - open_r) / 1.0, 0.0, 1.0)) * r_val
+    if style is not None:
+        r_ev = r_ev + tilt(r_val, d_recv)
+    can_pass = (lane > S("passing", 1.1, 0.8, 0.6)) & (d_pass > 2.0) & (d_pass < 9.0) & (mine != hc)
     p_score = jnp.where(can_pass, jnp.where(clearing, jnp.where(r_val == 2, open_r, -9.0), r_ev), -9.0)
     bj = jnp.argmax(p_score)
     sc = st.shot_clock
     airborne = pz[hc] > 0.02
-    shoot = ~clearing & ((ev_shot > jnp.where(d_rim < 2.0, 0.4, 0.56)) | (sc < 1.8))
+    bar = jnp.where(d_rim < 2.0, 0.4, 0.56)
+    if style is not None:
+        # pace: the bar for a shot starts higher (patient) or lower (fast) and meets the default as the clock runs
+        bar = bar + S("pace", 0.15, 0.0, -0.15) * jnp.clip(sc / sp.shot_clock, 0.0, 1.0)
+    shoot = ~clearing & ((ev_shot > bar) | (sc < 1.8))
     shoot = shoot | airborne                       # a jump with the ball ends in a shot
     do_pass = ~shoot & jnp.where(clearing, p_score[bj] > 1.8,
-                                 (p_score[bj] > jnp.maximum(ev_shot, 0.45) + 0.1) & (st.t > 0.5))
+                                 (p_score[bj] > jnp.maximum(ev_shot, 0.45) + S("passing", 0.35, 0.1, -0.1)) & (st.t > 0.5))
 
     # shot: jump, release near the top of the jump at the solved speed
     contact = jnp.array([me[0], me[1], pz[hc] + sp.shot_z * hs[hc]])
@@ -608,8 +724,8 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key):
     lead = jnp.where(we_hold, hc - team * N, chaser)
     o1, o2 = (lead + 1) % N, (lead + 2) % N
     ref = jnp.where(we_hold, me, ball[:2])
-    S = _SPOTS.shape[0]
-    a_i, b_i = jnp.meshgrid(jnp.arange(S), jnp.arange(S), indexing="ij")
+    NS = _SPOTS.shape[0]
+    a_i, b_i = jnp.meshgrid(jnp.arange(NS), jnp.arange(NS), indexing="ij")
     a_i, b_i = a_i.ravel(), b_i.ravel()
     sa, sb = _SPOTS[a_i], _SPOTS[b_i]
     cost = (jnp.linalg.norm(me_pos[o1] - sa, axis=1) + jnp.linalg.norm(me_pos[o2] - sb, axis=1)
@@ -625,9 +741,10 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key):
     to_b = basket - man
     d_man = jnp.linalg.norm(to_b, axis=1)
     on_ball = opp == h
-    gap_d = jnp.where(on_ball, jnp.where(d_man > 8.0, 1.6, 0.9), 0.0)
+    gm = S("def_pressure", 1.5, 1.0, 0.5)
+    gap_d = jnp.where(on_ball, jnp.where(d_man > 8.0, 1.6 * gm, 0.9 * gm), 0.0)
     def_t = jnp.where(on_ball[:, None], man + _unit(to_b) * gap_d[:, None],
-                      man + 0.3 * to_b + 0.2 * (ref - man))
+                      man + S("def_pressure", 0.45, 0.3, 0.15) * to_b + 0.2 * (ref - man))
     guard_of_h = jnp.clip(hc - (1 - team) * N, 0, N - 1)
     beaten = they_hold & (d_rim < 3.5) & (jnp.linalg.norm(me_pos[guard_of_h] - basket) > d_rim + 0.3)
     helper_d = jnp.where(on_ball, 1e3, jnp.linalg.norm(me_pos - (me + basket) / 2, axis=1))
@@ -643,16 +760,25 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key):
     crash = jnp.where((j == (far_one + 1) % N)[:, None], jnp.array([sp.basket_x - 1.0, 1.3])[None],
                       jnp.array([sp.basket_x - 1.0, -1.3])[None])
     crash = jnp.where((j == far_one)[:, None], jnp.array([-2.5, 0.0])[None], crash)
+    if style is not None:
+        # 0-3 crash (the nearest first, a clearly tallest player always), the rest get back
+        n_crash = jnp.floor(style[STYLES["basketball"].index("crash_boards")] * 2.999 + 0.5)
+        rank = jnp.argsort(jnp.argsort(jnp.where(tall, -1.0, d_bk)))
+        c_spots = jnp.array([[sp.basket_x - 1.0, 1.3], [sp.basket_x - 1.0, -1.3], [sp.basket_x - 1.8, 0.0]])
+        b_spots = jnp.array([[-2.5, 0.0], [-1.0, 4.5], [-1.0, -4.5]])
+        crash = jnp.where((rank < n_crash)[:, None], c_spots[rank], b_spots[jnp.clip(rank - n_crash, 0).astype(int)])
     box = basket + _unit(man - basket) * jnp.minimum(d_man * 0.6, 1.8)[:, None]
     targets = jnp.where(attack, jnp.where(rebounding, crash, off_t), jnp.where(rebounding, box, def_t))
     targets = jnp.where((chase_on & (j == chaser))[:, None], p_int[mine][chaser][None], targets)
     lim = jnp.array([sp.half - sp.p_r, sp.hw - sp.p_r])
     targets = jnp.clip(targets, -lim, lim)
-    des = (targets - me_pos) * 3.0 / sp.p_vmax
+    near_ball = jnp.linalg.norm(ball[:2] - me_pos, axis=1)
+    active = (chase_on & (j == chaser)) | rebounding | ~attack        # defenders keep with their man
+    des = _steer(sp, targets, me_pos, style, active, near_ball)
 
     # defenders reach for the ball now and then, and jump at a shooter's jump
-    near_ball = jnp.linalg.norm(ball[:2] - me_pos, axis=1)
-    steal = they_hold & (near_ball < sp.steal_r * 0.9 + 0.9 * ar[mine]) & jax.random.bernoulli(k_steal, 0.15, (N,))
+    steal = (they_hold & (near_ball < sp.steal_r * 0.9 + 0.9 * ar[mine])
+             & jax.random.bernoulli(k_steal, S("def_pressure", 0.03, 0.15, 0.35), (N,)))
     shooter_up = they_hold & (pz[hc] > 0.05) & (jnp.linalg.norm(me_pos - me, axis=1) < 1.5)
     block = free & st.shot_live & ~attack & (near_ball < 1.5)
     acts = jnp.zeros((N, te.ACT_DIM)).at[:, 3].set(jnp.where(steal | block, 1.0, -1.0))
