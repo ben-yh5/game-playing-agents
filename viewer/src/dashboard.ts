@@ -1,6 +1,6 @@
 // Charts and cards for training runs (used by the Train page).
 import { C } from './look';
-import type { Comparison, Metric, Run, SeasonRow, SportMetric } from './types';
+import type { Comparison, EvoPlayer, Metric, Run, SeasonRow, SportMetric } from './types';
 
 interface Series {
   name: string;
@@ -18,7 +18,7 @@ const REASON_COLORS: Record<string, string> = {
 };
 const FONT = '10px -apple-system, BlinkMacSystemFont, system-ui, sans-serif';
 
-function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: number; ref?: number } = {}) {
+function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: number; ref?: number; markX?: number } = {}) {
   const wrap = document.createElement('div');
   wrap.className = 'chart';
   const h = document.createElement('div');
@@ -74,6 +74,14 @@ function chart(title: string, series: Series[], opts: { yMin?: number; yMax?: nu
     g.lineTo(L, H - B);
     g.lineTo(W - R, H - B);
     g.stroke();
+    if (opts.markX !== undefined && opts.markX >= x0 && opts.markX <= x1) {
+      g.globalAlpha = 0.45;            // the season being viewed
+      g.beginPath();
+      g.moveTo(X(opts.markX), T);
+      g.lineTo(X(opts.markX), H - B);
+      g.stroke();
+      g.globalAlpha = 0.15;
+    }
     if (opts.ref !== undefined) {
       g.setLineDash([4, 4]);
       g.beginPath();
@@ -196,7 +204,8 @@ function endings(rows: SeasonRow[]) {
   return [...seen];
 }
 
-export function renderEvolution(run: Run, onWatch: Watch) {
+export function renderEvolution(run: Run, mark?: number) {
+  const ch: typeof chart = (t, ser, o = {}) => chart(t, ser, { ...o, markX: mark });
   const rows = run.seasons ?? [];
   const last = rows[rows.length - 1];
   const card = document.createElement('div');
@@ -225,46 +234,23 @@ export function renderEvolution(run: Run, onWatch: Watch) {
   const lines = Object.keys(peak).filter((k) => peak[k] >= 0.08).sort((a, b) => peak[b] - peak[a]).slice(0, 6);
   const palette = ['#e4572e', '#2a7fb8', '#2f9e6e', '#9b6ad6', '#d9a03f', C.ink];
   grid.append(
-    chart("Today's players vs season 1's", [{ name: 'win share', color: '#2f9e6e', pts: s((r) => r.pop_vs_season1 ?? null) }], { yMin: 0, yMax: 1, ref: 0.5 }),
-    chart('Top 10% vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.top10_vs_bot ?? null) }], { yMin: 0, yMax: 1, ref: 0.5 }),
-    chart("Newcomers' best finish (rank of the best random newcomer)", [{ name: 'rank', color: C.ink, pts: s((r) => r.best_newcomer_rank) }], { yMin: 1 }),
-    chart('Biggest bloodlines (share of players)', lines.map((k, i) => ({ name: names[k], color: palette[i], pts: s((r) => r.lineages?.[k] ?? 0) })), { yMin: 0 }),
+    ch("Today's players vs season 1's", [{ name: 'win share', color: '#2f9e6e', pts: s((r) => r.pop_vs_season1 ?? null) }], { yMin: 0, yMax: 1, ref: 0.5 }),
+    ch('Top 10% vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.top10_vs_bot ?? null) }], { yMin: 0, yMax: 1, ref: 0.5 }),
+    ch("Newcomers' best finish (rank of the best random newcomer)", [{ name: 'rank', color: C.ink, pts: s((r) => r.best_newcomer_rank) }], { yMin: 1 }),
+    ch('Biggest bloodlines (share of players)', lines.map((k, i) => ({ name: names[k], color: palette[i], pts: s((r) => r.lineages?.[k] ?? 0) })), { yMin: 0 }),
   );
   grid.append(
-    chart('Champion vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.champ_vs_bot) }], { yMin: 0, yMax: 1, ref: 0.5 }),
-    chart('Champion vs past champions', [{ name: 'win share', color: '#e4572e', pts: s((r) => r.champ_vs_hof) }], { yMin: 0, yMax: 1, ref: 0.5 }),
-    chart('Rally length (hits / point)', [{ name: 'hits', color: '#2f9e6e', pts: s((r) => r.hits_per_point) }], { yMin: 0 }),
-    chart('How points end', endings(rows).map((k, i) => ({
+    ch('Champion vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.champ_vs_bot) }], { yMin: 0, yMax: 1, ref: 0.5 }),
+    ch('Champion vs past champions', [{ name: 'win share', color: '#e4572e', pts: s((r) => r.champ_vs_hof) }], { yMin: 0, yMax: 1, ref: 0.5 }),
+    ch('Rally length (hits / point)', [{ name: 'hits', color: '#2f9e6e', pts: s((r) => r.hits_per_point) }], { yMin: 0 }),
+    ch('How points end', endings(rows).map((k, i) => ({
       name: k.replace('_', ' '), color: REASON_COLORS[k] ?? palette[i % palette.length], pts: s((r) => r.reasons?.[k] ?? 0),
     })), { yMin: 0, yMax: 1 }),
-    chart('Diversity (spread of genomes)', [{ name: 'diversity', color: C.ink, pts: s((r) => r.diversity) }], { yMin: 0 }),
-    chart('Average age (seasons)', [{ name: 'age', color: C.ink, pts: s((r) => r.mean_age) }], { yMin: 0 }),
+    ch('Diversity (spread of genomes)', [{ name: 'diversity', color: C.ink, pts: s((r) => r.diversity) }], { yMin: 0 }),
+    ch('Average age (seasons)', [{ name: 'age', color: C.ink, pts: s((r) => r.mean_age) }], { yMin: 0 }),
   );
   card.appendChild(grid);
 
-  const st = run.standings;
-  if (st) {
-    const id = (pid: number) => `evo/${run.name}/${st.season}/${pid}`;
-    const labels: Record<string, string> = {};
-    for (const p of st.players) labels[id(p.id)] = `${run.name} · season ${st.season} #${p.rank} ${p.name}`;
-    const top = st.players[0];
-    const table = document.createElement('table');
-    table.className = 'standings';
-    table.innerHTML = `<tr><th>#</th><th>player</th><th>pts</th><th>origin</th><th></th></tr>` + st.players.map((p) => {
-      const origin = p.born === 0 ? 'founder' : p.parents[0] < 0 ? `newcomer s${p.born}` : `child s${p.born}`;
-      const rookie = p.born === st.season - 1 ? ' <small>rookie</small>' : '';
-      return `<tr><td>${p.rank}</td><td>${p.name}${rookie}</td><td>${p.score}</td><td>${origin}</td>
-        <td><button data-a="${p.id}">${p.rank === 1 ? 'watch vs bot' : 'watch vs #1'}</button></td></tr>`;
-    }).join('');
-    for (const b of table.querySelectorAll<HTMLButtonElement>('button[data-a]')) {
-      const pid = Number(b.dataset.a);
-      b.onclick = () => onWatch(run.sport, [id(pid), pid === top.id ? 'scripted' : id(top.id)], labels);
-    }
-    const h = document.createElement('div');
-    h.className = 'chart-title';
-    h.textContent = `Standings, season ${st.season}`;
-    card.append(h, table);
-  }
   return card;
 }
 
@@ -297,4 +283,67 @@ export function renderPpo(run: Run) {
   );
   card.appendChild(grid);
   return card;
+}
+
+export interface SeasonData extends SeasonRow {
+  vs_hof: { season: number; id: number; win: number }[];
+  players: EvoPlayer[];
+}
+
+/** everything about one season: summary, champion checks, settings and the full table */
+export function renderSeason(run: Run, d: SeasonData, onWatch: Watch, showAll: boolean, toggleAll: () => void) {
+  const el = document.createElement('div');
+  el.className = 'season-view';
+  const P = d.players.length;
+  const rounds = (d.cfg?.rounds as number) ?? 0;
+  const top = d.players[0];
+  const id = (pid: number) => `evo/${run.name}/${d.season}/${pid}`;
+  const labels: Record<string, string> = {};
+  for (const p of d.players) labels[id(p.id)] = `${run.name} · season ${d.season} #${p.rank} ${p.name}`;
+  const pc = (x: number | null | undefined) => (x === null || x === undefined ? '–' : pct(x));
+  const ends = Object.entries(d.reasons ?? {}).filter(([, v]) => v > 0.01).sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${k.replace('_', ' ')} ${pct(v)}`).join(' · ');
+  const lines = Object.entries(d.lineages ?? {}).slice(0, 4)
+    .map(([k, v]) => `${d.lineage_names?.[k] ?? k} ${pct(v)}`).join(' · ');
+  const cfg = Object.entries(d.cfg ?? {}).map(([k, v]) => `${k.replace('_', ' ')} ${v}`).join(' · ');
+  const hof = (d.vs_hof ?? []).map((h) => `s${h.season} ${pct(h.win)}`).join(' · ');
+  el.innerHTML = `
+    <table class="cmp-table season-sum">
+      <tr><td>Champion</td><td><b>${d.champion.name}</b> · ${d.champion.score}/${rounds} wins · age ${d.champion.age}</td></tr>
+      <tr><td>Champion vs scripted bot</td><td>${pc(d.champ_vs_bot)}</td></tr>
+      <tr><td>Champion vs past champions</td><td>${pc(d.champ_vs_hof)}${hof ? ` <small>(${hof})</small>` : ''}</td></tr>
+      <tr><td>Today's players vs season 1's</td><td>${pc(d.pop_vs_season1)}</td></tr>
+      <tr><td>Top 10% vs scripted bot</td><td>${pc(d.top10_vs_bot)}</td></tr>
+      <tr><td>Rally length</td><td>${d.hits_per_point.toFixed(2)} hits per point</td></tr>
+      <tr><td>How points ended</td><td>${ends || '–'}</td></tr>
+      <tr><td>Best newcomer</td><td>${d.best_newcomer_rank ? `#${d.best_newcomer_rank} of ${P}` : '–'}</td></tr>
+      <tr><td>Biggest bloodlines</td><td>${lines || '–'}</td></tr>
+      <tr><td>Diversity · average age</td><td>${d.diversity.toFixed(3)} · ${d.mean_age.toFixed(1)} seasons</td></tr>
+      <tr><td>Settings</td><td><small>${cfg}</small></td></tr>
+    </table>`;
+  const shown = showAll ? d.players : d.players.slice(0, 50);
+  const names = new Map(d.players.map((p) => [p.id, p.name]));
+  const table = document.createElement('table');
+  table.className = 'standings';
+  table.innerHTML = `<tr><th>#</th><th>player</th><th>wins</th><th>pt diff</th><th>origin</th><th>bloodline</th><th></th></tr>` + shown.map((p) => {
+    const origin = p.born === 0 ? 'founder' : p.parents[0] < 0 ? `newcomer s${p.born}` : `child s${p.born}`;
+    const rookie = p.born === d.season - 1 ? ' <small>rookie</small>' : '';
+    const line = (p as EvoPlayer & { lineage?: number }).lineage;
+    return `<tr><td>${p.rank}</td><td>${p.name}${rookie}</td><td>${p.score}</td><td>${p.diff > 0 ? '+' : ''}${p.diff}</td>
+      <td>${origin}</td><td>${line !== undefined ? (d.lineage_names?.[String(line)] ?? names.get(line) ?? line) : ''}</td>
+      <td><button data-a="${p.id}">${p.rank === 1 ? 'watch vs bot' : 'watch vs #1'}</button></td></tr>`;
+  }).join('');
+  for (const b of table.querySelectorAll<HTMLButtonElement>('button[data-a]')) {
+    const pid = Number(b.dataset.a);
+    b.onclick = () => onWatch(run.sport, [id(pid), pid === top.id ? 'scripted' : id(top.id)], labels);
+  }
+  el.appendChild(table);
+  if (P > 50) {
+    const more = document.createElement('button');
+    more.className = 'more';
+    more.textContent = showAll ? 'Show top 50' : `Show all ${P}`;
+    more.onclick = toggleAll;
+    el.appendChild(more);
+  }
+  return el;
 }

@@ -214,6 +214,9 @@ function onMessage(m: any) {
     case 'runs_delta':
       trainPage.applyDelta(m.runs);
       break;
+    case 'season':
+      trainPage.showSeason(m.name, m.data);
+      break;
     case 'run_started':
       toast(`Started ${m.name}`);
       trainPage.select(m.name);
@@ -511,8 +514,10 @@ let elapsed = 0;
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.1);
   elapsed += dt;
-  pb.advance(dt);
-  if (matchActive && pb.needMore()) {
+  // the match only plays while the Watch page is on screen: no playback, no simulation otherwise
+  const watching = !trainMode() && !document.hidden;
+  if (watching) pb.advance(dt);
+  if (watching && matchActive && pb.needMore()) {
     pb.pending = true;
     send({ type: 'pull', n: 120 });
   }

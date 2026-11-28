@@ -142,7 +142,8 @@ input[type='checkbox'] { accent-color: var(--ink); margin: 0 4px 0 0; }
 #topnav a { padding: 4px 14px; border-radius: 7px; color: var(--muted); text-decoration: none; font-weight: 500; }
 #topnav a.on { background: var(--ink); color: #fff; }
 body.train-mode #scene, body.train-mode #score, body.train-mode #match, body.train-mode #bar,
-body.train-mode #nav, body.train-mode #help, body.train-mode #labels, body.train-mode #banner { display: none; }
+body.train-mode #nav, body.train-mode #help, body.train-mode #labels, body.train-mode #banner,
+body.train-mode #loading { display: none; }
 #trainPage { display: none; }
 body.train-mode #trainPage {
   display: grid; grid-template-columns: 300px 1fr; gap: 14px;
@@ -190,3 +191,10 @@ button.danger { color: #c2410c; border-color: rgba(194, 65, 12, 0.3) !important;
 .nr-sep { height: 1px; background: var(--line); margin: 2px 0; }
 #newRun { max-height: calc(100vh - 80px); overflow-y: auto; }
 .seg-hist { margin-bottom: 10px; }
+.season-panel { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0 12px; background: #fff; }
+.season-pick { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.season-pick input { font: inherit; width: 72px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; text-align: center; }
+.season-pick button { border-color: var(--line); }
+.season-sum td:first-child { white-space: nowrap; }
+.season-view .standings { margin-top: 6px; }
+button.more { margin-top: 6px; border-color: var(--line); }

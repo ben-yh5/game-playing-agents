@@ -1,6 +1,6 @@
 // Train page for one sport: its tournaments (open-ended evolution), live charts and
 // standings, a form to start a tournament, and "play more seasons" with new settings.
-import { fmtTime, renderEvolution, type Watch } from './dashboard';
+import { fmtTime, renderEvolution, renderSeason, type SeasonData, type Watch } from './dashboard';
 import type { Run } from './types';
 
 export const prettySport = (s: string) => (s.charAt(0).toUpperCase() + s.slice(1)).replace('_', ' ');
@@ -37,6 +37,8 @@ export class TrainPage {
   private detail: HTMLElement;
   private form: HTMLElement;
   private dirty = false;
+  // the season being inspected; follows the newest season unless you pick another
+  private view = { name: '', season: 0, data: null as SeasonData | null, follow: true, showAll: false };
 
   constructor(root: HTMLElement, private send: (o: object) => void, private onWatch: Watch) {
     root.innerHTML = `
@@ -52,7 +54,8 @@ export class TrainPage {
     root.querySelector<HTMLButtonElement>('#newRunBtn')!.onclick = () => this.openNew();
     // redraw at most twice a second however fast updates arrive
     setInterval(() => {
-      if (this.dirty) {
+      // don't redraw under someone typing a season number
+      if (this.dirty && !(document.activeElement as HTMLElement | null)?.matches?.('#seasonInput')) {
         this.dirty = false;
         this.render();
       }
@@ -84,6 +87,18 @@ export class TrainPage {
       if (c.kind === 'evolution') old.seasons = [...(old.seasons ?? []), ...(c.seasons ?? [])];
     }
     this.dirty = true;
+  }
+
+  showSeason(name: string, data: SeasonData) {
+    if (name !== this.view.name) return;
+    this.view.data = data;
+    this.view.season = data.season;
+    this.dirty = true;
+  }
+
+  private requestSeason(season: number) {
+    this.view.season = season;
+    this.send({ type: 'season', name: this.view.name, season });
   }
 
   select(name: string) {
@@ -123,7 +138,7 @@ export class TrainPage {
     const scroll = this.detail.scrollTop;
     this.detail.innerHTML = '';
     const r = this.selected ? this.runs.get(this.selected) : undefined;
-    if (r) this.detail.append(this.header(r), this.history(r), renderEvolution(r, this.onWatch));
+    if (r) this.detail.append(this.header(r), this.seasonPanel(r), this.history(r), renderEvolution(r, this.view.season || undefined));
     else this.detail.innerHTML = `<div class="empty">Each tournament is a population that plays one season after another:
       a Swiss tournament, then the bottom retires, the top returns, mutated children and brand-new players fill the gap.
       Run as many seasons as you like, change the settings, and run more.</div>`;
@@ -167,6 +182,51 @@ export class TrainPage {
       actions.appendChild(b);
     }
     return h;
+  }
+
+  /** pick any season by number and see its stats and full table */
+  private seasonPanel(r: Run) {
+    const latest = r.progress?.done ?? 0;
+    const v = this.view;
+    if (v.name !== r.name) {
+      this.view = { name: r.name, season: 0, data: null, follow: true, showAll: false };
+      if (latest) this.requestSeason(latest);
+    } else if (v.follow && latest > v.season) {
+      this.requestSeason(latest);
+    }
+    const el = document.createElement('div');
+    el.className = 'season-panel';
+    if (!latest) {
+      el.innerHTML = '<div class="empty">No finished seasons yet.</div>';
+      return el;
+    }
+    const go = (n: number) => {
+      const s = Math.max(1, Math.min(latest, Math.round(n) || latest));
+      this.view.follow = s === latest;
+      this.view.showAll = false;
+      this.requestSeason(s);
+      this.dirty = true;
+    };
+    el.innerHTML = `<div class="season-pick"><b>Season</b>
+        <button id="sPrev" title="previous season">◀</button>
+        <input id="seasonInput" type="number" min="1" max="${latest}" value="${this.view.season}" />
+        <button id="sNext" title="next season">▶</button>
+        <span class="rl-sub">of ${latest}</span>
+        <button id="sLatest" ${this.view.follow ? 'class="on"' : ''} title="follow the newest season">Latest</button></div>`;
+    const input = el.querySelector<HTMLInputElement>('#seasonInput')!;
+    input.onchange = () => go(Number(input.value));
+    input.onkeydown = (e) => e.key === 'Enter' && input.blur();
+    el.querySelector<HTMLButtonElement>('#sPrev')!.onclick = () => go(this.view.season - 1);
+    el.querySelector<HTMLButtonElement>('#sNext')!.onclick = () => go(this.view.season + 1);
+    el.querySelector<HTMLButtonElement>('#sLatest')!.onclick = () => go(latest);
+    const d = this.view.data;
+    if (d && d.season === this.view.season)
+      el.appendChild(renderSeason(r, d, this.onWatch, this.view.showAll, () => {
+        this.view.showAll = !this.view.showAll;
+        this.dirty = true;
+      }));
+    else el.insertAdjacentHTML('beforeend', '<div class="rl-sub">loading season…</div>');
+    return el;
   }
 
   /** which settings each block of seasons used */

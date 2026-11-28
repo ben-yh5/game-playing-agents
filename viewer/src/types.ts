@@ -112,6 +112,7 @@ export interface SeasonRow {
   top10_vs_bot?: number;
   lineages?: Record<string, number>;
   lineage_names?: Record<string, string>;
+  cfg?: Record<string, number>;
 }
 
 export interface Run {

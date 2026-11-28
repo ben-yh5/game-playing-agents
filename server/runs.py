@@ -106,6 +106,18 @@ def list_runs():
     return runs
 
 
+def season_detail(name: str, season: int):
+    """One season of a tournament: standings, champion checks, settings and stats."""
+    if not NAME_RE.match(name):
+        raise ValueError("bad tournament name")
+    path = RUNS / name / "seasons" / f"season_{int(season):04d}.json"
+    if not path.exists():
+        raise ValueError(f"{name} has no season {season}")
+    data = json.loads(path.read_text())
+    data.pop("pop_order", None)
+    return data
+
+
 def list_comparisons():
     return [json.loads(p.read_text()) for p in sorted(RUNS.glob("compare-*.json"))]
 
