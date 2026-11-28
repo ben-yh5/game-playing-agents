@@ -101,6 +101,29 @@ def classify(sp, i, contact, vel, spin, landing, serve, volley):
         if elev > 25 and depth > 4.5:
             return "clear" if contact[2] > 1.7 else "lift"
         return "drive"
+    if sp.name == "table_tennis":
+        w = float(np.dot(spin, np.array([-vel[1], vel[0], 0.0]) / (np.hypot(vel[0], vel[1]) + 1e-9)))
+        if serve:
+            return "backspin serve" if w < -100 else ("topspin serve" if w > 100 else "serve")
+        if volley:
+            return "volley"                # struck before the bounce: obstruction, a lost point
+        h = contact[2] - sp.table_z
+        back = abs(contact[0]) - sp.half   # how far behind the end line it was met
+        if speed > 16 and h > 0.3 and elev < 10:
+            return "smash"
+        if elev > 30 and back > 1.0:
+            return "lob"
+        if w < -150 and back > 0.8:
+            return "chop"
+        if w < -100:
+            return "push"
+        if w > 100 and back < -0.3 and speed < 12:
+            return "flick"                 # attacked over the table
+        if w > 450:
+            return "loop"
+        if w > 150:
+            return "topspin"
+        return "block" if back < 0.5 and speed < 12 else "drive"
     if serve:
         return "serve"
     if sp.name == "pickleball":
@@ -213,7 +236,7 @@ class Session:
                         self.bounced = False
                 if evs.bounce[k]:
                     self.bounced = True
-                    inside = abs(bp[0]) <= self.sp.half and abs(bp[1]) <= self.sp.hw
+                    inside = abs(bp[0]) <= self.sp.half and abs(bp[1]) <= self.sp.hw and bp[2] > self.sp.table_z
                     events.append({"type": "bounce", "t": t, "pos": _r(bp, 3), "in": bool(inside)})
                 for name in ("net", "cord", "fault", "let"):
                     if getattr(evs, name)[k]:
