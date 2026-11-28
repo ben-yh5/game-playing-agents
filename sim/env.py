@@ -1,0 +1,495 @@
+"""Two-player racket-sport environment in JAX (single env; vmap for batches).
+
+Agents act at 20 Hz; physics runs at 240 Hz. Each player sees the world rotated
+180 degrees about z when it is player 1, so both always "stand" at x<0 facing +x.
+
+Action (8 floats in [-1, 1], in the player's own frame):
+  0,1  desired velocity (unit disk -> max speed)
+  2    jump if > 0.5 (badminton)
+  3    swing if > 0 (hits when the ball is in reach and it is your turn)
+  4    shot speed      5 elevation      6 azimuth      7 spin (tennis)
+"""
+from typing import NamedTuple
+
+import jax
+import jax.numpy as jnp
+
+from .sports import Sport
+
+G = 9.81
+DT = 1.0 / 240.0
+SUBSTEPS = 12
+DECISION_DT = DT * SUBSTEPS
+FRAME_EVERY = 4            # render frames at 60 Hz
+SERVE_DELAY = 0.3
+FAULT_PAUSE = 0.8
+ACT_DIM = 8
+OBS_DIM = 33
+PRED_DT = 1.0 / 60.0
+PRED_STEPS = 180
+
+# phases
+SERVE, RALLY, OVER, PAUSE = 0, 1, 2, 3
+# reasons a point ended
+R_NONE, R_WINNER, R_OUT, R_NET, R_DOUBLE_FAULT, R_TIMEOUT = 0, 1, 2, 3, 4, 5
+REASONS = ["none", "winner", "out", "net", "double_fault", "timeout"]
+
+M = jnp.array([1.0, -1.0])   # player i's mirror sign
+
+
+class State(NamedTuple):
+    ball_pos: jax.Array
+    ball_vel: jax.Array
+    ball_spin: jax.Array
+    p_pos: jax.Array          # (2, 2)
+    p_vel: jax.Array          # (2, 2)
+    p_z: jax.Array            # (2,)
+    p_vz: jax.Array           # (2,)
+    p_swing: jax.Array        # (2,) seconds since last contact
+    last_hitter: jax.Array
+    bounces: jax.Array        # floor contacts since the last hit
+    is_serve: jax.Array
+    net_touched: jax.Array
+    grounded: jax.Array
+    phase: jax.Array
+    phase_t: jax.Array
+    t: jax.Array
+    server: jax.Array
+    side: jax.Array           # +1 = server's right (deuce) court, -1 = left
+    attempt: jax.Array
+    winner: jax.Array         # -1 undecided, 0/1, 2 = no result (timeout)
+    reason: jax.Array
+    point_idx: jax.Array
+    pred: jax.Array           # predicted next floor contact (x, y, seconds from now)
+    key: jax.Array
+
+
+class Events(NamedTuple):
+    hit: jax.Array            # (2,) bool
+    serve: jax.Array          # bool
+    launch_speed: jax.Array
+    bounce: jax.Array         # bool
+    net: jax.Array            # ball stopped by the net
+    cord: jax.Array           # ball clipped the tape and carried on
+    clean_cross: jax.Array    # (2,) ball crossed cleanly after this player's shot
+    fault: jax.Array
+    let: jax.Array
+    point_end: jax.Array
+
+
+def _where_tree(c, a, b):
+    return jax.tree_util.tree_map(lambda x, y: jnp.where(c, x, y), a, b)
+
+
+def net_height(sp: Sport, y):
+    return sp.net_center + (sp.net_post - sp.net_center) * (y / sp.post_y) ** 2
+
+
+def ball_accel(sp: Sport, vel, spin):
+    speed = jnp.linalg.norm(vel)
+    a = jnp.array([0.0, 0.0, -G]) - sp.drag_k * speed * vel
+    if sp.lift_k > 0:
+        # Magnus lift with C_L = r|w| / (2 r|w| + v)  (Cross & Lindsey 2014 fit)
+        w = jnp.linalg.norm(spin)
+        rw = sp.ball_r * w
+        lift = sp.lift_k * sp.ball_r * speed * jnp.cross(spin, vel) / (2.0 * rw + speed + 1e-6)
+        a = a + lift
+    return a
+
+
+def floor_bounce(sp: Sport, vel, spin):
+    """Impulsive bounce on the court with Coulomb friction (slide or grip)."""
+    vz = vel[2]
+    jn = (1.0 + sp.e_floor) * (-vz)                      # normal impulse / m
+    r_c = jnp.array([0.0, 0.0, -sp.ball_r])              # centre -> contact point
+    v_c = vel + jnp.cross(spin, r_c)
+    v_t = v_c.at[2].set(0.0)
+    vt = jnp.linalg.norm(v_t) + 1e-9
+    a = sp.alpha
+    jf_mag = jnp.minimum(sp.mu_floor * jn, vt * a / (1.0 + a))
+    jf = -jf_mag * v_t / vt                              # friction impulse / m
+    new_vel = vel + jf + jnp.array([0.0, 0.0, jn])
+    new_spin = spin + jnp.cross(r_c, jf) / (a * sp.ball_r**2)
+    return new_vel, new_spin
+
+
+def predict_landing(sp: Sport, pos, vel, spin):
+    """Coarse forward sim to the next floor contact, ignoring net and players.
+
+    Returns (x, y, t_land, z_margin_at_net) where z_margin is ball height minus
+    net height when it first crosses x=0 (large if it never does)."""
+    def body(_, c):
+        p, v, done, land, t, zm = c
+        a = ball_accel(sp, v, spin)
+        sp_ = jnp.linalg.norm(v)
+        # semi-implicit gravity/Magnus, implicit drag: stable at the coarse step
+        v_n = (v + (a + sp.drag_k * sp_ * v) * PRED_DT) / (1.0 + sp.drag_k * sp_ * PRED_DT)
+        p_n = p + v_n * PRED_DT
+        crossed = (p[0] * p_n[0] < 0) & (zm > 50.0)
+        f = p[0] / (p[0] - p_n[0] + 1e-9)
+        zc = p[2] + f * (p_n[2] - p[2])
+        yc = p[1] + f * (p_n[1] - p[1])
+        zm = jnp.where(crossed & ~done, zc - net_height(sp, yc), zm)
+        hit_floor = (p_n[2] <= sp.ball_r) & ~done
+        land = jnp.where(hit_floor, jnp.array([p_n[0], p_n[1], t + PRED_DT]), land)
+        done = done | hit_floor
+        p = jnp.where(done, p, p_n)
+        v = jnp.where(done, v, v_n)
+        return p, v, done, land, t + PRED_DT, zm
+
+    init = (pos, vel, jnp.array(False), jnp.array([pos[0], pos[1], PRED_STEPS * PRED_DT]),
+            jnp.array(0.0), jnp.array(99.0))
+    _, _, _, land, _, zm = jax.lax.fori_loop(0, PRED_STEPS, body, init)
+    return land[0], land[1], land[2], zm
+
+
+# ---------------------------------------------------------------------------
+# point setup
+
+def place_for_serve(sp: Sport, st: State, server, side, attempt) -> State:
+    ms, mr = M[server], M[1 - server]
+    srv = jnp.array([sp.serve_pos_x, -side * sp.serve_pos_y]) * ms
+    rcv = jnp.array([sp.recv_pos_x, -side * sp.recv_pos_y]) * mr
+    p_pos = jnp.stack([jnp.where(server == 0, srv, rcv), jnp.where(server == 0, rcv, srv)])
+    ball = jnp.array([(sp.serve_pos_x + sp.serve_contact_dx) * ms, -side * sp.serve_pos_y * ms,
+                      sp.serve_contact_z])
+    z2 = jnp.zeros(2)
+    return st._replace(
+        ball_pos=ball, ball_vel=jnp.zeros(3), ball_spin=jnp.zeros(3),
+        p_pos=p_pos, p_vel=jnp.zeros((2, 2)), p_z=z2, p_vz=z2,
+        last_hitter=jnp.int32(-1), bounces=jnp.int32(0), is_serve=jnp.array(False),
+        net_touched=jnp.array(False), grounded=jnp.array(False),
+        phase=jnp.int32(SERVE), phase_t=jnp.float32(0.0),
+        server=jnp.int32(server), side=jnp.int32(side), attempt=jnp.int32(attempt),
+        winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
+        pred=jnp.array([ball[0], ball[1], 0.0]),
+    )
+
+
+def start_point(sp: Sport, st: State, server, side) -> State:
+    return place_for_serve(sp, st, server, side, 0)._replace(t=jnp.float32(0.0))
+
+
+def init_state(sp: Sport, key, server=0, side=1) -> State:
+    z = jnp.zeros
+    st = State(
+        ball_pos=z(3), ball_vel=z(3), ball_spin=z(3), p_pos=z((2, 2)), p_vel=z((2, 2)),
+        p_z=z(2), p_vz=z(2), p_swing=jnp.full(2, 9.0), last_hitter=jnp.int32(-1),
+        bounces=jnp.int32(0), is_serve=jnp.array(False), net_touched=jnp.array(False),
+        grounded=jnp.array(False), phase=jnp.int32(SERVE), phase_t=jnp.float32(0.0),
+        t=jnp.float32(0.0), server=jnp.int32(server), side=jnp.int32(side),
+        attempt=jnp.int32(0), winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
+        point_idx=jnp.int32(0), pred=z(3), key=key,
+    )
+    return start_point(sp, st, server, side)
+
+
+# ---------------------------------------------------------------------------
+# shots
+
+def shot(sp: Sport, a, m, contact_z, reach_frac, move_frac, key, serve):
+    """Launch velocity and spin (world frame) for a player with mirror sign m."""
+    f = lambda x: (jnp.clip(x, -1.0, 1.0) + 1.0) * 0.5
+    hz = jnp.clip((contact_z - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
+    vmax = sp.hit_vmax_low + (sp.hit_vmax_high - sp.hit_vmax_low) * hz
+    vmin = jnp.where(serve, sp.serve_vmin, sp.hit_vmin)
+    vmax = jnp.where(serve, sp.serve_vmax, vmax)
+    emin = jnp.where(serve, sp.serve_elev_min, sp.elev_min)
+    emax = jnp.where(serve, sp.serve_elev_max, sp.elev_max)
+    smin = jnp.where(serve, sp.serve_spin_min, sp.spin_min)
+    smax = jnp.where(serve, sp.serve_spin_max, sp.spin_max)
+
+    sf = f(a[4])
+    speed = vmin + (vmax - vmin) * sf
+    elev = jnp.deg2rad(emin + (emax - emin) * f(a[5]))
+    az = jnp.deg2rad(sp.az_max) * jnp.clip(a[6], -1.0, 1.0)
+    spin = smin + (smax - smin) * f(a[7])
+
+    difficulty = reach_frac**2 + 0.5 * move_frac + 0.5 * sf**2
+    sig = jnp.deg2rad(sp.sigma0 + sp.sigma1 * difficulty)
+    n = jax.random.normal(key, (3,))
+    elev = elev + sig * n[0]
+    az = az + sig * n[1]
+    speed = speed * (1.0 + 0.03 * (1.0 + difficulty) * n[2])
+
+    d = jnp.array([jnp.cos(elev) * jnp.cos(az), jnp.cos(elev) * jnp.sin(az), jnp.sin(elev)])
+    vel = speed * d * jnp.array([m, m, 1.0])
+    vh = jnp.sqrt(vel[0] ** 2 + vel[1] ** 2) + 1e-9
+    axis = jnp.array([-vel[1], vel[0], 0.0]) / vh        # z x v: topspin axis
+    w = spin * axis * (1.0 if sp.lift_k > 0 else 0.0)
+    return vel, w, speed
+
+
+# ---------------------------------------------------------------------------
+# one physics substep
+
+def substep(sp: Sport, st: State, act, key):
+    rally = st.phase == RALLY
+    movable = st.phase != SERVE
+
+    # --- players
+    des = act[:, 0:2]
+    n = jnp.linalg.norm(des, axis=1, keepdims=True)
+    des = des / jnp.maximum(n, 1.0) * sp.p_vmax * M[:, None]
+    dv = des - st.p_vel
+    dvn = jnp.linalg.norm(dv, axis=1, keepdims=True)
+    dv = dv * jnp.minimum(1.0, sp.p_amax * DT / (dvn + 1e-9))
+    p_vel = jnp.where(movable, st.p_vel + dv, 0.0)
+    p_pos = st.p_pos + p_vel * DT
+    own = p_pos[:, 0] * M                               # <0 on own side
+    own_c = jnp.clip(own, -(sp.half + sp.x_back), -0.15)
+    y_c = jnp.clip(p_pos[:, 1], -(sp.hw + sp.y_side), sp.hw + sp.y_side)
+    p_vel = p_vel.at[:, 0].set(jnp.where(own_c != own, 0.0, p_vel[:, 0]))
+    p_vel = p_vel.at[:, 1].set(jnp.where(y_c != p_pos[:, 1], 0.0, p_vel[:, 1]))
+    p_pos = jnp.stack([own_c * M, y_c], axis=1)
+
+    p_vz = st.p_vz
+    if sp.jump_v > 0:
+        jump = (act[:, 2] > 0.5) & (st.p_z <= 0.0) & movable
+        p_vz = jnp.where(jump, sp.jump_v, p_vz)
+    p_vz = p_vz - G * DT
+    p_z = st.p_z + p_vz * DT
+    p_vz = jnp.where(p_z <= 0.0, 0.0, p_vz)
+    p_z = jnp.maximum(p_z, 0.0)
+    p_swing = st.p_swing + DT
+
+    # --- contacts
+    k_hit, k_srv = jax.random.split(key)
+    centre = jnp.concatenate([p_pos, (sp.reach_z + p_z)[:, None]], axis=1)
+    dist = jnp.linalg.norm(st.ball_pos[None, :] - centre, axis=1)
+    ball_side = jnp.where(st.ball_pos[0] < 0, 0, 1)
+    if sp.floor_stops:
+        bounce_ok = jnp.array(True)
+    else:
+        bounce_ok = jnp.where(st.is_serve, st.bounces == 1, st.bounces <= 1)
+    idx = jnp.arange(2)
+    can = (rally & (st.last_hitter != idx) & (ball_side == idx) & ~st.grounded & bounce_ok
+           & (act[:, 3] > 0) & (dist < sp.reach_r))
+    any_hit = can.any()
+    hitter = jnp.argmax(can)
+    move_frac = jnp.linalg.norm(p_vel[hitter]) / sp.p_vmax
+    h_vel, h_spin, h_speed = shot(sp, act[hitter], M[hitter], st.ball_pos[2],
+                                  dist[hitter] / sp.reach_r, move_frac, k_hit, False)
+
+    do_serve = (st.phase == SERVE) & (st.phase_t >= SERVE_DELAY)
+    s_vel, s_spin, s_speed = shot(sp, act[st.server], M[st.server], st.ball_pos[2],
+                                  0.0, 0.0, k_srv, True)
+
+    contact = any_hit | do_serve
+    who = jnp.where(do_serve, st.server, hitter)
+    ball_vel = jnp.where(do_serve, s_vel, jnp.where(any_hit, h_vel, st.ball_vel))
+    ball_spin = jnp.where(do_serve, s_spin, jnp.where(any_hit, h_spin, st.ball_spin))
+    last_hitter = jnp.where(contact, who, st.last_hitter)
+    bounces = jnp.where(contact, 0, st.bounces)
+    is_serve = jnp.where(do_serve, True, jnp.where(any_hit, False, st.is_serve))
+    net_touched = jnp.where(contact, False, st.net_touched)
+    p_swing = jnp.where(contact & (idx == who), 0.0, p_swing)
+    phase = jnp.where(do_serve, RALLY, st.phase)
+    phase_t = jnp.where(do_serve, 0.0, st.phase_t)
+    hit_ev = contact & (idx == who)
+
+    # --- ball flight
+    flying = (phase != SERVE) & ~st.grounded
+    acc = ball_accel(sp, ball_vel, ball_spin)
+    v_n = ball_vel + acc * DT
+    p_n = st.ball_pos + v_n * DT
+    ball_vel = jnp.where(flying, v_n, ball_vel)
+    ball_pos = jnp.where(flying, p_n, st.ball_pos)
+
+    # --- net
+    px = st.ball_pos[0]
+    crossing = flying & (px * ball_pos[0] < 0)
+    fr = px / (px - ball_pos[0] + 1e-12)
+    yc = st.ball_pos[1] + fr * (ball_pos[1] - st.ball_pos[1])
+    zc = st.ball_pos[2] + fr * (ball_pos[2] - st.ball_pos[2])
+    margin = zc - net_height(sp, yc)
+    in_net_span = jnp.abs(yc) <= sp.post_y
+    into_net = crossing & in_net_span & (margin <= -sp.ball_r)
+    cord = crossing & in_net_span & (margin > -sp.ball_r) & (margin <= sp.ball_r)
+    clean = crossing & ~into_net & ~cord
+    # stopped by the net: drop back on the hitter's side
+    ball_pos = jnp.where(into_net, ball_pos.at[0].set(-jnp.sign(ball_vel[0]) * 0.05), ball_pos)
+    ball_vel = jnp.where(into_net, jnp.array([-0.1 * ball_vel[0], 0.3 * ball_vel[1],
+                                              jnp.minimum(ball_vel[2], 0.0)]), ball_vel)
+    ball_vel = jnp.where(cord, jnp.array([0.35 * ball_vel[0], ball_vel[1],
+                                          0.4 * jnp.abs(ball_vel[2]) + 0.5]), ball_vel)
+    net_touched = net_touched | cord
+
+    # --- floor
+    floor = flying & (ball_pos[2] <= sp.ball_r) & (ball_vel[2] < 0)
+    ball_pos = jnp.where(floor, ball_pos.at[2].set(sp.ball_r), ball_pos)
+    if sp.floor_stops:
+        ball_vel = jnp.where(floor, jnp.zeros(3), ball_vel)
+        grounded = st.grounded | floor
+    else:
+        b_vel, b_spin = floor_bounce(sp, ball_vel, ball_spin)
+        ball_vel = jnp.where(floor, b_vel, ball_vel)
+        ball_spin = jnp.where(floor, b_spin, ball_spin)
+        # let a dead ball come to rest
+        tiny = floor & (jnp.abs(ball_vel[2]) < 0.3)
+        ball_vel = jnp.where(tiny, ball_vel.at[2].set(0.0), ball_vel)
+        grounded = st.grounded | (tiny & (jnp.linalg.norm(ball_vel) < 0.2))
+
+    # --- rules
+    s = jnp.where(ball_pos[0] > 0, 1, 0)                 # side the ball touched
+    in_court = (jnp.abs(ball_pos[0]) <= sp.half) & (jnp.abs(ball_pos[1]) <= sp.hw)
+    tsign = (st.side * M[st.server]).astype(jnp.float32)
+    in_box = ((s != st.server) & (jnp.abs(ball_pos[0]) >= sp.serve_near)
+              & (jnp.abs(ball_pos[0]) <= sp.serve_far) & (ball_pos[1] * tsign >= 0)
+              & (jnp.abs(ball_pos[1]) <= sp.hw))
+    hitter_ = last_hitter
+    winner = jnp.int32(-1)
+    reason = jnp.int32(R_NONE)
+    fault = jnp.array(False)
+    let = jnp.array(False)
+
+    ev = floor & rally
+    if sp.floor_stops:
+        # badminton: first floor contact always decides the rally
+        srv_in = is_serve & in_box
+        crossed_ok = (s != hitter_) & in_court & ~is_serve
+        hitter_wins = srv_in | crossed_ok
+        loser = jnp.where(hitter_wins, 1 - hitter_, hitter_)
+        reason_f = jnp.where(hitter_wins, R_WINNER, jnp.where(s == hitter_, R_NET, R_OUT))
+        winner = jnp.where(ev, 1 - loser, winner)
+        reason = jnp.where(ev, reason_f, reason)
+        new_bounces = bounces + floor.astype(jnp.int32)
+    else:
+        first = bounces == 0
+        own_side = s == hitter_
+        legal = jnp.where(is_serve, in_box, in_court)
+        # first bounce
+        lose_first = first & (own_side | ~legal) & ~is_serve
+        srv_fault = first & is_serve & (own_side | ~in_box)
+        srv_let = first & is_serve & in_box & net_touched
+        dbl = srv_fault & (st.attempt + 1 >= sp.max_serves)
+        second = bounces == 1
+        w_first = jnp.where(lose_first, 1 - hitter_, -1)
+        w_dbl = jnp.where(dbl, 1 - st.server, -1)
+        w_second = jnp.where(second, 1 - s, -1)
+        w = jnp.maximum(jnp.maximum(w_first, w_dbl), w_second)
+        r = jnp.where(lose_first, jnp.where(own_side, R_NET, R_OUT),
+                      jnp.where(dbl, R_DOUBLE_FAULT, jnp.where(second, R_WINNER, R_NONE)))
+        winner = jnp.where(ev, w, winner)
+        reason = jnp.where(ev, r, reason)
+        fault = ev & srv_fault & ~dbl
+        let = ev & srv_let
+        new_bounces = bounces + floor.astype(jnp.int32)
+
+    net_end = into_net & rally
+    winner = jnp.where(net_end, 1 - hitter_, winner)
+    reason = jnp.where(net_end, R_NET, reason)
+    t = st.t + DT
+    timeout = rally & (t > sp.point_time_max) & (winner < 0)
+    winner = jnp.where(timeout, 2, winner)
+    reason = jnp.where(timeout, R_TIMEOUT, reason)
+    ended = winner >= 0
+
+    phase = jnp.where(ended, OVER, jnp.where(fault | let, PAUSE, phase))
+    phase_t = jnp.where(ended | fault | let, 0.0, phase_t) + DT
+    attempt = jnp.where(fault, st.attempt + 1, st.attempt)
+
+    new = st._replace(
+        ball_pos=ball_pos, ball_vel=ball_vel, ball_spin=ball_spin,
+        p_pos=p_pos, p_vel=p_vel, p_z=p_z, p_vz=p_vz, p_swing=p_swing,
+        last_hitter=last_hitter, bounces=new_bounces, is_serve=is_serve,
+        net_touched=net_touched, grounded=grounded, phase=phase, phase_t=phase_t, t=t,
+        attempt=attempt, winner=jnp.where(ended, winner, st.winner),
+        reason=jnp.where(ended, reason, st.reason),
+    )
+    # after a fault/let pause, set up the next serve
+    resume = (new.phase == PAUSE) & (new.phase_t >= FAULT_PAUSE)
+    new = _where_tree(resume, place_for_serve(sp, new, st.server, st.side, attempt)._replace(t=t), new)
+
+    events = Events(
+        hit=hit_ev, serve=do_serve,
+        launch_speed=jnp.where(do_serve, s_speed, jnp.where(any_hit, h_speed, 0.0)),
+        bounce=floor, net=into_net, cord=cord,
+        clean_cross=clean & rally & (idx == hitter_) & (ball_pos[0] * M[jnp.clip(hitter_, 0, 1)] > 0),
+        fault=fault, let=let, point_end=ended & (st.winner < 0),
+    )
+    return new, events
+
+
+# ---------------------------------------------------------------------------
+# decision step
+
+def _update_pred(sp: Sport, st: State) -> State:
+    x, y, tl, _ = predict_landing(sp, st.ball_pos, st.ball_vel, st.ball_spin)
+    held = (st.phase == SERVE) | st.grounded
+    pred = jnp.where(held, jnp.array([st.ball_pos[0], st.ball_pos[1], 0.0]), jnp.array([x, y, tl]))
+    return st._replace(pred=pred)
+
+
+def step(sp: Sport, st: State, act, collect_frames: bool = False):
+    """Advance one decision step (SUBSTEPS physics steps).
+
+    Returns (state, events summed/any-ed over the substeps, frames or None)."""
+    act = jnp.clip(act, -1.0, 1.0)
+    key, sub = jax.random.split(st.key)
+    st = st._replace(key=key)
+
+    def body(s, i):
+        s, ev = substep(sp, s, act, jax.random.fold_in(sub, i))
+        frame = ((s.ball_pos, s.ball_vel, s.ball_spin, s.p_pos, s.p_vel, s.p_z, s.p_swing, s.phase)
+                 if collect_frames else None)
+        return s, (ev, frame)
+
+    st, (evs, frames) = jax.lax.scan(body, st, jnp.arange(SUBSTEPS))
+    agg = Events(
+        hit=evs.hit.any(0), serve=evs.serve.any(), launch_speed=evs.launch_speed.max(),
+        bounce=evs.bounce.any(), net=evs.net.any(), cord=evs.cord.any(),
+        clean_cross=evs.clean_cross.any(0), fault=evs.fault.any(), let=evs.let.any(),
+        point_end=evs.point_end.any(),
+    )
+    st = _update_pred(sp, st)
+    return st, agg, (frames, evs) if collect_frames else None
+
+
+def rewards(st: State, ev: Events):
+    """Zero-sum point reward (+1/-1) for each player, given at the point's end."""
+    w = st.winner
+    r0 = jnp.where(w == 0, 1.0, jnp.where(w == 1, -1.0, 0.0))
+    r = jnp.array([r0, -r0])
+    return jnp.where(ev.point_end, r, 0.0)
+
+
+def next_point(sp: Sport, st: State) -> State:
+    """Training schedule: alternate server every point, side every two points."""
+    i = st.point_idx + 1
+    server = i % 2
+    side = jnp.where((i // 2) % 2 == 0, 1, -1)
+    return _update_pred(sp, start_point(sp, st._replace(point_idx=i), server, side))
+
+
+# ---------------------------------------------------------------------------
+# observations
+
+def observe(sp: Sport, st: State):
+    """(2, OBS_DIM) observations, each in that player's own rotated frame."""
+    L = sp.half
+    out = []
+    for i in (0, 1):
+        m = M[i]
+        me, op = st.p_pos[i] * m, st.p_pos[1 - i] * m
+        mv, ov = st.p_vel[i] * m, st.p_vel[1 - i] * m
+        b = st.ball_pos * jnp.array([m, m, 1.0])
+        bv = st.ball_vel * jnp.array([m, m, 1.0])
+        bs = st.ball_spin * jnp.array([m, m, 1.0])
+        pr = st.pred[:2] * m
+        elig = (st.phase == RALLY) & (st.last_hitter != i) & ~st.grounded
+        rel = b - jnp.array([me[0], me[1], sp.reach_z + st.p_z[i]])
+        out.append(jnp.concatenate([
+            me / L, mv / sp.p_vmax, st.p_z[i:i + 1],
+            op / L, ov / sp.p_vmax,
+            b / jnp.array([L, L, 5.0]), bv / 30.0, bs / 300.0,
+            pr / L, jnp.minimum(st.pred[2:3], 3.0) / 3.0,
+            jnp.stack([
+                elig.astype(jnp.float32), st.bounces.astype(jnp.float32), st.is_serve.astype(jnp.float32),
+                (st.server == i).astype(jnp.float32), (st.phase == SERVE).astype(jnp.float32),
+                st.side.astype(jnp.float32), st.attempt.astype(jnp.float32),
+                (b[0] < 0).astype(jnp.float32), (st.phase == OVER).astype(jnp.float32),
+            ]),
+            rel / L,
+        ]))
+    return jnp.stack(out)
