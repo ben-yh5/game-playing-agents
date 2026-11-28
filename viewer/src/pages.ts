@@ -433,7 +433,7 @@ export class SeasonsPage extends Page {
 interface Field { key: string; label: string; hint: string; def: number | ''; step: number; min: number; max: number }
 
 const FIELDS: Field[] = [
-  { key: 'pop', label: 'Players', hint: 'players (teams in team sports) per season; even', def: 256, step: 2, min: 4, max: 4096 },
+  { key: 'pop', label: 'Players', hint: 'players (teams in team sports) per season; even', def: 64, step: 2, min: 4, max: 4096 },
   { key: 'rounds', label: 'Swiss rounds', hint: 'matches each player plays per season', def: 6, step: 1, min: 1, max: 32 },
   { key: 'points', label: 'Match length', hint: 'first to this many points (goals in soccer); blank = sport default', def: '', step: 1, min: 1, max: 99 },
   { key: 'survive', label: 'Survivors', hint: 'top share of the table that returns unchanged', def: 0.5, step: 0.05, min: 0.05, max: 0.95 },
