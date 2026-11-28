@@ -12,7 +12,7 @@ from .team_sports import TeamSport
 
 G = te.G
 PLAN_DT = 0.05
-ATTACK_Z = 3.0         # spike contact height: a downward hit over the net needs ~3 m
+ATTACK_Z = 3.15        # spike contact height: a downward hit over the net needs ~3 m
 
 
 def idle_action(sp: TeamSport):
