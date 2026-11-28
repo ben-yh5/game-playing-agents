@@ -138,7 +138,7 @@ export class TrainPage {
     const scroll = this.detail.scrollTop;
     this.detail.innerHTML = '';
     const r = this.selected ? this.runs.get(this.selected) : undefined;
-    if (r) this.detail.append(this.header(r), this.seasonPanel(r), this.history(r), renderEvolution(r, this.view.season || undefined));
+    if (r) this.detail.append(this.header(r), renderEvolution(r, this.view.season || undefined), this.seasonPanel(r), this.history(r));
     else this.detail.innerHTML = `<div class="empty">Each tournament is a population that plays one season after another:
       a Swiss tournament, then the bottom retires, the top returns, mutated children and brand-new players fill the gap.
       Run as many seasons as you like, change the settings, and run more.</div>`;
