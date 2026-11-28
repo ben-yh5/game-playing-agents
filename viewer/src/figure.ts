@@ -82,6 +82,8 @@ export class Figure {
   private racketLen: number;
   private feet: Foot[] = [];
   private yaw = 0;
+  /** horizontal facing direction (three coords), updated every frame */
+  facing = new THREE.Vector3(0, 0, 1);
   private ready = false;
   private phase = 0;
 
@@ -116,7 +118,18 @@ export class Figure {
     shadows(this.root);
   }
 
-  private buildRacket(tennis: boolean) {
+  /** where this player's eyes are (for the first-person camera) */
+  eye(out = new THREE.Vector3()) {
+    return out.copy(this.head.position).addScaledVector(this.facing, 0.08).setY(this.head.position.y + 0.03);
+  }
+
+  /** hide the head and neck so a first-person camera doesn't see the inside of them */
+  setFirstPerson(on: boolean) {
+    this.head.visible = !on;
+    this.bones.neck.mesh.visible = !on;
+  }
+
+    private buildRacket(tennis: boolean) {
     // long axis along +Y from the grip, string face normal along +Z
     const g = new THREE.Group();
     const handle = tennis ? 0.3 : 0.38;
@@ -208,6 +221,7 @@ export class Figure {
     d = Math.atan2(Math.sin(d), Math.cos(d));
     this.yaw += d * Math.min(1, dt * 6);
     const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    this.facing.copy(fwd);
     const right = new THREE.Vector3().crossVectors(fwd, UP);
 
     // ---- which swing, and where we are in it

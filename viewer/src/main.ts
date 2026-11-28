@@ -230,7 +230,8 @@ scrub.addEventListener('input', () => {
 });
 $('live').onclick = () => (pb.T = Math.max(pb.oldest, pb.newest - 0.2));
 
-$<HTMLInputElement>('bigBall').onchange = (e) => (ball.big = (e.target as HTMLInputElement).checked);
+let bigBall = true;
+$<HTMLInputElement>('bigBall').onchange = (e) => (bigBall = (e.target as HTMLInputElement).checked);
 $<HTMLInputElement>('trail').onchange = (e) => (ball.showTrail = (e.target as HTMLInputElement).checked);
 
 const dash = $('dash');
@@ -402,6 +403,7 @@ function frame() {
     // height of the surface under (x, y): the table top, or the floor
     const surf = (x: number, y: number) => (Math.abs(x) <= sp.half && Math.abs(y) <= sp.hw ? sp.table_z : 0);
     const pred = flying ? v3(s.pred[0], s.pred[1], surf(s.pred[0], s.pred[1])) : null;
+    ball.big = bigBall && !rig.mode.startsWith('pov');   // true size up close
     ball.update(tmpBall, tmpVel, trail, pred, elapsed);
     const marks = pb
       .between(T - 3, T)
@@ -418,7 +420,7 @@ function frame() {
     renderBanner(T);
   }
 
-  if (sp && dims) rig.update(dt, { sport: sp, dims, players: playerPos, ball: tmpBall });
+  if (sp && dims) rig.update(dt, { sport: sp, dims, players: playerPos, ball: tmpBall, figures, live: s?.ph === 1 });
   renderLabels(T, playerPos);
 
   if (!scrubbing && pb.started) {
