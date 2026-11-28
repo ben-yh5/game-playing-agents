@@ -432,8 +432,11 @@ def play_seasons(cfg: EvoConfig, run_dir: Path, seasons: int, log=print):
                             "started": time.strftime("%Y-%m-%d %H:%M")}) + "\n")
     team = cfg.sport in TEAM_SPORTS
     reasons = team_env.REASONS if team else env.REASONS
-    vs_bot = make_runner(cfg.sport, cfg.eval_envs, cfg, vs_bot=True)
-    vs_pop = make_runner(cfg.sport, cfg.eval_envs, cfg)
+    # yardstick games run as two wide batches (a GPU plays many games for about the price of one):
+    # the champion and the top 10% vs the bot; the champion vs each past champion, and today's
+    # players vs season 1's
+    vs_bot = make_runner(cfg.sport, 2 * cfg.eval_envs, cfg, vs_bot=True)
+    vs_pop = make_runner(cfg.sport, (cfg.hof_size + 1) * cfg.eval_envs, cfg)
     match = make_runner(cfg.sport, cfg.pop // 2, cfg)
     wall0 = json.loads(season_path(run_dir, t.season, "json").read_text())["wall"] if t.season else 0.0
     t0 = time.time()
@@ -472,25 +475,32 @@ def play_seasons(cfg: EvoConfig, run_dir: Path, seasons: int, log=print):
         champ_one = take(t.pop, champ)
         k = per_side(cfg.sport)
         champ_body = np.repeat(t.bodies[champ][None], n_e, 0)
-        bot_body = np.tile(tr.DEFAULT, (n_e, k, 1)).astype(np.float32)    # the bot always has the default body
+        bot_body = np.tile(tr.DEFAULT, (2 * n_e, k, 1)).astype(np.float32)    # the bot always has the default body
 
         # yardsticks that don't evolve: the scripted bot, past champions, the season-1 players
-        bot_rate = share(vs_bot(tile(champ_one), None, champ_body, bot_body, t.split())[0])
-        vs_hof = []
-        for s_old, pid_old in t.hof[-cfg.hof_size:]:
-            g_old = load_player(run_dir, s_old, pid_old)
-            b_old = np.repeat(load_body(run_dir, s_old, pid_old, k)[None], n_e, 0)
-            vs_hof.append({"season": s_old, "id": int(pid_old),
-                           "win": share(vs_pop(tile(champ_one), tile(g_old), champ_body, b_old, t.split())[0])})
+        top = np.resize(t.rank[:max(1, P // 10)], n_e)
+        sc = np.asarray(vs_bot(concat(tile(champ_one), take(t.pop, top)), None,
+                               np.concatenate([champ_body, t.bodies[top]]), bot_body, t.split())[0])
+        bot_rate, top10 = share(sc[:n_e]), share(sc[n_e:])
         if t.season1 is None:
             pick = t.rng.choice(P, n_e, replace=P < n_e)
             t.season1, t.season1_bodies = take(t.pop, pick), t.bodies[pick]
             save_population(run_dir / "season1_sample.npz", t.season1)
             np.save(run_dir / "season1_bodies.npy", t.season1_bodies)
         now = t.rng.choice(P, n_e, replace=P < n_e)
-        pop_s1 = share(vs_pop(take(t.pop, now), t.season1, t.bodies[now], t.season1_bodies, t.split())[0])
-        top = np.resize(t.rank[:max(1, P // 10)], n_e)
-        top10 = share(vs_bot(take(t.pop, top), None, t.bodies[top], bot_body, t.split())[0])
+        hof = t.hof[-cfg.hof_size:] if cfg.hof_size else []
+        olds = [(load_player(run_dir, s_old, pid_old), load_body(run_dir, s_old, pid_old, k)) for s_old, pid_old in hof]
+        # blocks of n_e games: champion vs each past champion (unused slots: champion vs itself), then today vs season 1
+        fill = [(champ_one, t.bodies[champ])] * (cfg.hof_size - len(olds))
+        side_a = [tile(champ_one)] * cfg.hof_size + [take(t.pop, now)]
+        side_b = [tile(g) for g, _ in olds + fill] + [t.season1]
+        body_a = [champ_body] * cfg.hof_size + [t.bodies[now]]
+        body_b = [np.repeat(np.asarray(b)[None], n_e, 0) for _, b in olds + fill] + [t.season1_bodies]
+        sc = np.asarray(vs_pop(concat(*side_a), concat(*side_b), np.concatenate(body_a), np.concatenate(body_b),
+                               t.split())[0])
+        vs_hof = [{"season": s_old, "id": int(pid_old), "win": share(sc[j * n_e:(j + 1) * n_e])}
+                  for j, (s_old, pid_old) in enumerate(hof)]
+        pop_s1 = share(sc[cfg.hof_size * n_e:])
         shares = {}
         for r in t.roots:
             shares[int(r)] = shares.get(int(r), 0) + 1 / P

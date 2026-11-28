@@ -90,6 +90,10 @@ class Events(NamedTuple):
     point_end: jax.Array
 
 
+def _gpu():
+    return jax.default_backend() == "gpu"
+
+
 def _where_tree(c, a, b):
     return jax.tree_util.tree_map(lambda x, y: jnp.where(c, x, y), a, b)
 
@@ -155,7 +159,9 @@ def fly_to_contact(sp: Sport, pos, vel, spin):
 
     init = (pos, vel, jnp.array(False), jnp.array([pos[0], pos[1], PRED_STEPS * PRED_DT]),
             jnp.array(0.0), jnp.array(99.0))
-    p, v, _, land, _, zm = jax.lax.fori_loop(0, PRED_STEPS, body, init)
+    # unrolled on a GPU, where this loop is bound by step-after-step latency, not width
+    # (on a CPU unrolling only makes compiling slow)
+    p, v, _, land, _, zm = jax.lax.fori_loop(0, PRED_STEPS, body, init, unroll=30 if _gpu() else 1)
     return p, v, land, zm
 
 
@@ -586,7 +592,7 @@ def step(sp: Sport, st: State, act, collect_frames: bool = False):
                  if collect_frames else None)
         return s, (ev, frame)
 
-    st, (evs, frames) = jax.lax.scan(body, st, jnp.arange(SUBSTEPS))
+    st, (evs, frames) = jax.lax.scan(body, st, jnp.arange(SUBSTEPS), unroll=SUBSTEPS if _gpu() else 1)
     agg = Events(
         hit=evs.hit.any(0), serve=evs.serve.any(), launch_speed=evs.launch_speed.max(),
         bounce=evs.bounce.any(), net=evs.net.any(), cord=evs.cord.any(),

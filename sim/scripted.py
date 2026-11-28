@@ -20,8 +20,9 @@ DEFAULT_STYLE = jnp.full(len(STYLE), 0.5)
 AGG, POW, MAR, TOU, WID, POS = range(len(STYLE))
 DEADBAND = 0.12          # closer than this to where it wants to be, a player stands still
 
-N_ELEV = 25
+N_ELEV = 13                                  # coarse aim search, then a finer one around the pick
 _GRID = jnp.linspace(-1.0, 1.0, N_ELEV)
+_FINE = jnp.linspace(-1.0, 1.0, 9)
 
 
 def _solve_elevation(sp: Sport, contact, a, m, target_dist, serve, clearance, down=False, own_first=False):
@@ -53,7 +54,7 @@ def _solve_elevation(sp: Sport, contact, a, m, target_dist, serve, clearance, do
 
     coarse = best(_GRID)
     step = _GRID[1] - _GRID[0]
-    return best(jnp.clip(coarse + _GRID * step, -1.0, 1.0))   # refine around the coarse pick
+    return best(jnp.clip(coarse + _FINE * step, -1.0, 1.0))   # refine around the coarse pick
 
 
 def _lv(x, lo, mid, hi):
