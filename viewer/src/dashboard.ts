@@ -207,6 +207,22 @@ export function renderEvolution(run: Run, onWatch: Watch) {
   };
   const grid = document.createElement('div');
   grid.className = 'charts';
+  // bloodlines that ever held at least 8% of the population, one line each
+  const names: Record<string, string> = {};
+  const peak: Record<string, number> = {};
+  for (const r of rows)
+    for (const [k, v] of Object.entries(r.lineages ?? {})) {
+      peak[k] = Math.max(peak[k] ?? 0, v);
+      names[k] = r.lineage_names?.[k] ?? k;
+    }
+  const lines = Object.keys(peak).filter((k) => peak[k] >= 0.08).sort((a, b) => peak[b] - peak[a]).slice(0, 6);
+  const palette = ['#e4572e', '#2a7fb8', '#2f9e6e', '#9b6ad6', '#d9a03f', C.ink];
+  grid.append(
+    chart("Today's players vs season 1's", [{ name: 'win share', color: '#2f9e6e', pts: s((r) => r.pop_vs_season1 ?? null) }], { yMin: 0, yMax: 1, ref: 0.5 }),
+    chart('Top 10% vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.top10_vs_bot ?? null) }], { yMin: 0, yMax: 1, ref: 0.5 }),
+    chart("Newcomers' best finish (rank of the best random newcomer)", [{ name: 'rank', color: C.ink, pts: s((r) => r.best_newcomer_rank) }], { yMin: 1 }),
+    chart('Biggest bloodlines (share of players)', lines.map((k, i) => ({ name: names[k], color: palette[i], pts: s((r) => r.lineages?.[k] ?? 0) })), { yMin: 0 }),
+  );
   grid.append(
     chart('Champion vs scripted bot', [{ name: 'win share', color: '#2a7fb8', pts: s((r) => r.champ_vs_bot) }], { yMin: 0, yMax: 1, ref: 0.5 }),
     chart('Champion vs past champions', [{ name: 'win share', color: '#e4572e', pts: s((r) => r.champ_vs_hof) }], { yMin: 0, yMax: 1, ref: 0.5 }),

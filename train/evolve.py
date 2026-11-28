@@ -188,6 +188,8 @@ def evolve(cfg: EvoConfig, run_dir: Path | None = None, log=print):
     next_id = cfg.pop
     born = np.zeros(cfg.pop, int)
     parents = [[-1, -1] for _ in range(cfg.pop)]
+    roots = ids.copy()                           # bloodline: the founder or newcomer a player descends from
+    season1 = None                               # fixed sample of season-1 players, the population yardstick
     hof = []                                     # (season, id, genome)
     match = make_runner(sp, cfg.pop // 2, cfg)
     vs_bot = make_runner(sp, cfg.eval_envs, cfg, vs_bot=True)
@@ -232,6 +234,20 @@ def evolve(cfg: EvoConfig, run_dir: Path | None = None, log=print):
             vs_hof.append({"season": s_old, "id": int(pid_old), "win": float(sc_h[:, 0].sum() / max(sc_h.sum(), 1))})
         hof.append((season, int(ids[champ]), champ_one))
 
+        # population-level yardsticks (less noisy than one champion):
+        # a random sample of today's players vs a fixed sample of season-1 players,
+        # and the top 10% vs the scripted bot
+        n_e = cfg.eval_envs
+        if season1 is None:
+            season1 = take(pop, rng.choice(cfg.pop, n_e, replace=cfg.pop < n_e))
+        key, k3, k4 = jax.random.split(key, 3)
+        sc_s1 = np.asarray(vs_champ(take(pop, rng.choice(cfg.pop, n_e, replace=cfg.pop < n_e)), season1, k3)[0])
+        top = np.resize(rank[:max(1, cfg.pop // 10)], n_e)
+        sc_top = np.asarray(vs_bot(take(pop, top), None, k4)[0])
+        shares = {}
+        for r in roots:
+            shares[int(r)] = shares.get(int(r), 0) + 1 / cfg.pop
+
         flat = np.concatenate([l["w"].reshape(cfg.pop, -1) for l in pop], 1)
         pts = float(max(totals["points"], 1.0))
         row = {
@@ -245,10 +261,14 @@ def evolve(cfg: EvoConfig, run_dir: Path | None = None, log=print):
             "diversity": float(flat.std(0).mean()),
             "mean_age": float((season - born).mean()),
             "best_newcomer_rank": int(rank_of[born == season - 1].min()) + 1 if (born == season - 1).any() and season > 1 else None,
+            "pop_vs_season1": float(sc_s1[:, 0].sum() / max(sc_s1.sum(), 1)),
+            "top10_vs_bot": float(sc_top[:, 0].sum() / max(sc_top.sum(), 1)),
+            "lineages": {str(r): round(v, 4) for r, v in sorted(shares.items(), key=lambda x: -x[1])[:8]},
+            "lineage_names": {str(r): player_name(r) for r, _ in sorted(shares.items(), key=lambda x: -x[1])[:8]},
         }
         players = [{"id": int(ids[i]), "name": player_name(int(ids[i])), "rank": int(rank_of[i]) + 1,
                     "score": float(score[i]), "diff": float(diff[i]), "born": int(born[i]),
-                    "parents": parents[i]} for i in range(cfg.pop)]
+                    "parents": parents[i], "lineage": int(roots[i])} for i in range(cfg.pop)]
         np.savez(run_dir / "seasons" / f"season_{season:04d}.npz",
                  **{f"{k}{j}": l[k] for j, l in enumerate(pop) for k in ("w", "b")})
         (run_dir / "seasons" / f"season_{season:04d}.json").write_text(json.dumps(
@@ -273,6 +293,7 @@ def evolve(cfg: EvoConfig, run_dir: Path | None = None, log=print):
         pop = concat(survivors, kids, fresh)
         parents = [parents[i] for i in keep] + kid_parents + [[-1, -1]] * n_new
         born = np.concatenate([born[keep], np.full(n_kids + n_new, season)])
+        roots = np.concatenate([roots[keep], roots[keep][p1], new_ids[n_kids:]])
         ids = np.concatenate([ids[keep], new_ids])
     return run_dir
 

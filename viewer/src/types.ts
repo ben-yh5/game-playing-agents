@@ -93,6 +93,10 @@ export interface SeasonRow {
   diversity: number;
   mean_age: number;
   best_newcomer_rank: number | null;
+  pop_vs_season1?: number;
+  top10_vs_bot?: number;
+  lineages?: Record<string, number>;
+  lineage_names?: Record<string, string>;
 }
 
 export interface Run {

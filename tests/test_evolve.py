@@ -35,6 +35,8 @@ def test_seasons_run_save_and_replace_the_bottom_half(tmp_path):
     rows = [json.loads(l) for l in (run / "evolution.jsonl").read_text().splitlines()]
     assert [r["season"] for r in rows] == [1, 2]
     assert 0.0 <= rows[0]["champ_vs_bot"] <= 1.0 and rows[1]["champ_vs_hof"] is not None
+    assert 0.0 <= rows[1]["pop_vs_season1"] <= 1.0 and 0.0 <= rows[1]["top10_vs_bot"] <= 1.0
+    assert abs(sum(rows[0]["lineages"].values()) - 0.5) < 1e-6        # 16 founders, top 8 shown at 1/16 each
     s1 = json.loads((run / "seasons" / "season_0001.json").read_text())
     s2 = json.loads((run / "seasons" / "season_0002.json").read_text())
     top_half = {p["id"] for p in s1["players"] if p["rank"] <= 8}
@@ -42,5 +44,11 @@ def test_seasons_run_save_and_replace_the_bottom_half(tmp_path):
     new = [p for p in s2["players"] if p["born"] == 1]
     assert len(new) == 8                                         # 6 children + 2 newcomers (10% rounded)
     assert sum(p["parents"] == [-1, -1] for p in new) == 2
+    by_id = {p["id"]: p for p in s1["players"]}
+    for p in new:                                                    # children carry their parent's bloodline
+        if p["parents"][0] >= 0:
+            assert p["lineage"] == by_id[p["parents"][0]]["lineage"]
+        else:
+            assert p["lineage"] == p["id"]
     g = evolve.load_player(run, 2, s2["players"][0]["id"])
     assert g[0]["w"].shape == (evolve.env.OBS_DIM, 8)
