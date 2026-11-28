@@ -259,6 +259,7 @@ def train(cfg: Config, run_dir: Path | None = None, log=print):
         t_u = time.time()
         st, traj, last_v = rollout(params, stack_trees(opps), st, k_roll, shaping)
         params, opt, stats = update(params, opt, traj, last_v, k_upd)
+        jax.block_until_ready(stats)        # jax dispatches async; sync so sps is real
         steps += cfg.num_envs * cfg.rollout_len
 
         row = {"update": u, "steps": steps, "wall": round(time.time() - t0, 1),
