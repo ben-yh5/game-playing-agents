@@ -54,7 +54,7 @@ class EvoConfig:
 
 # settings that can't change once a tournament has started
 FIXED = ("sport", "name", "seed", "hidden")
-DEFAULTS = {"soccer": (5, 3600), "volleyball": (11, 6000), "racket": (11, 4000)}
+DEFAULTS = {"soccer": (5, 3600), "volleyball": (11, 6000), "basketball": (21, 12000), "racket": (11, 4000)}
 
 
 def kind_of(sport):
@@ -125,7 +125,8 @@ def breed(rng: np.random.Generator, parents, rank_of, n: int, cfg: EvoConfig):
 
 
 # ---------------------------------------------------------------------------
-# matches: batches of games, first to cfg.points; side B may be the scripted bot
+# matches: batches of games, first to cfg.points (a basketball 2-pointer counts 2); side B may
+# be the scripted bot
 
 def _racket_parts(sp, n_envs):
     step_v = jax.vmap(partial(env_step, sp))
@@ -142,7 +143,7 @@ def _racket_parts(sp, n_envs):
         st, _, info = step_v(st, a)
         draw = info["reason"][:, env.R_TIMEOUT] > 0          # a rally that times out counts for nobody
         winner = jnp.where(info["won"], 0, jnp.where(info["point_end"] & ~draw, 1, -1))
-        return st, info["point_end"], winner, info["reason"], info["hits"]
+        return st, info["point_end"], winner, info["reason"], info["hits"], jnp.ones(n_envs)
 
     return partial(reset_envs, sp), actions, step, env.R_TIMEOUT
 
@@ -154,7 +155,8 @@ def _team_parts(sp, n_envs):
         st2, ev, _ = team_env.step(sp, st, a)
         st3 = jax.lax.cond(ev.point_end, lambda s: team_env.next_point(sp, s), lambda s: s, st2)
         reason = jax.nn.one_hot(st2.reason, len(team_env.REASONS)) * ev.point_end
-        return st3, ev.point_end, jnp.where(ev.point_end, st2.winner, -1), reason, ev.touch.sum()
+        return (st3, ev.point_end, jnp.where(ev.point_end, st2.winner, -1), reason, ev.touch.sum(),
+                team_env.point_value(sp, st2))
 
     step_v = jax.vmap(team_step)
     obs_v = jax.vmap(partial(team_env.observe, sp))
@@ -190,11 +192,11 @@ def make_runner(sport: str, n_envs: int, cfg: EvoConfig, vs_bot=False):
         def body(c, _):
             st, score, stats, key = c
             key, kb = jax.random.split(key)
-            st, end, winner, reason, hits = step(st, actions(pa, pb, st, kb, vs_bot))
+            st, end, winner, reason, hits, value = step(st, actions(pa, pb, st, kb, vs_bot))
             live = score.max(1) < cfg.points
             won = (winner == 0) & live
             lost = (winner == 1) & live
-            score = score + jnp.stack([won, lost], 1).astype(jnp.float32)
+            score = score + jnp.stack([won, lost], 1).astype(jnp.float32) * value[:, None]
             stats = {
                 "points": stats["points"] + (end & live),
                 "hits": stats["hits"] + hits * live,
