@@ -17,6 +17,11 @@ A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
 
 Agent ids: "scripted", "random", "idle", "<run>/<checkpoint>" from runs/, or
 "evo/<run>/<season>/<player id>" for an evolved player.
+
+Team sports (soccer_2v2, soccer_3v3, volleyball; their constants carry "kind" and "n"):
+the match agents are one id per team, frames list all 2N players (team 0 first) and add
+hold (keeper holding the ball, -1 none) and, for soccer, clk (match clock). Hit events add
+team and a kind used for labels and animation; extra events: tackle, post, wall (soccer).
 """
 import asyncio
 import json
@@ -28,10 +33,11 @@ import jax.numpy as jnp
 import numpy as np
 import websockets
 
-from sim import env, scripted
+from sim import env, scripted, team_env, team_scripted
 from sim.scoring import make_score
 from sim.sports import SPORTS
 from server import runs as runlib
+from sim.team_sports import TEAM_SPORTS
 from train import evolve, networks
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
@@ -42,7 +48,7 @@ BUILTIN = ["scripted", "random", "idle"]
 
 def list_agents():
     """Agent ids per sport, plus display labels for evolved players."""
-    out = {name: list(BUILTIN) for name in SPORTS}
+    out = {name: list(BUILTIN) for name in {**SPORTS, **TEAM_SPORTS}}
     labels = {}
     for ck in sorted(RUNS.glob("*/ckpt_*.npz")):
         meta = json.loads(ck.with_suffix(".json").read_text())
@@ -274,13 +280,184 @@ class Session:
         return frames, events
 
 
+class TeamSim:
+    """Jitted team-sport functions (compiled on first use)."""
+
+    def __init__(self, sp):
+        self.sp = sp
+        self.step = jax.jit(partial(team_env.step, sp, collect_frames=True))
+        self.init = jax.jit(lambda k: team_env.init_state(sp, k))
+        self.next = jax.jit(partial(team_env.next_point, sp))
+        self.start = jax.jit(partial(team_env.start_point, sp))
+        self.scripted = [jax.jit(partial(team_scripted.team_action, sp, team=t)) for t in (0, 1)]
+
+
+_team_sims = {}
+
+
+def get_team_sim(name):
+    if name not in _team_sims:
+        _team_sims[name] = TeamSim(TEAM_SPORTS[name])
+    return _team_sims[name]
+
+
+def classify_team(sp, team, contact, vel, pz, n_touch, incoming, ev):
+    """A label for a team-sport contact; the viewer also picks the animation from it."""
+    speed = float(np.linalg.norm(vel))
+    m = 1.0 if team == 0 else -1.0
+    if sp.kind == "soccer":
+        if ev["catch"]:
+            return "save" if incoming > 8 else "catch"
+        if ev["release"]:
+            return "throw"
+        if ev["tackle"]:
+            return "tackle"
+        if contact[2] > 1.2:
+            return "header"
+        if speed < 4.5:
+            return "touch"
+        vx, vy = vel[0] * m, vel[1] * m
+        x, y = contact[0] * m, contact[1] * m
+        if vx > 1 and speed > 12 and abs(y + vy * (sp.half - x) / vx) < sp.goal_w / 2 + 0.5:
+            return "shot"
+        elev = np.degrees(np.arctan2(vel[2], np.hypot(vel[0], vel[1])))
+        return "chip" if elev > 20 else ("clearance" if speed > 17 else "pass")
+    if ev["serve"]:
+        return "jump serve" if pz > 0.1 else "float serve"
+    if ev["block"]:
+        return "block"
+    air = pz > 0.05
+    if n_touch == 3 or air:
+        return ("spike" if speed > 13 else "shot") if air else "free ball"
+    if n_touch == 2:
+        return "set" if contact[2] > 1.8 else "bump set"
+    return "dig" if incoming > 12 else "pass"
+
+
+class TeamSession:
+    def __init__(self, sport, agent_ids, seed=0):
+        self.sim = get_team_sim(sport)
+        self.sp = self.sim.sp
+        self.key = jax.random.PRNGKey(seed)
+        self.agent_ids = agent_ids
+        for a in agent_ids:
+            if a not in BUILTIN:
+                raise ValueError(f"{sport} has no trained agents yet")
+        self.clock = 0.0
+        self._new_match()
+
+    def _new_match(self):
+        self.score = make_score(self.sp.name)
+        self.key, k = jax.random.split(self.key)
+        self.st = self.sim.init(k)
+        self.wait = 0.0
+        self._rally_reset()
+        self.pending = [self._serve_event()]
+
+    def _rally_reset(self):
+        self.seq = (-1, 0)          # (team of the last touch, its consecutive touches)
+        self.bv_prev = np.zeros(3)
+        self.lunge = {}             # player -> time its tackle started
+
+    def _serve_event(self):
+        return {"type": "serve", "t": self.clock, "server": int(self.st.kick_team),
+                "player": int(self.st.server), "side": 1, "attempt": 0}
+
+    def _actions(self):
+        self.key, k = jax.random.split(self.key)
+        out = []
+        for t, aid in enumerate(self.agent_ids):
+            kt = jax.random.fold_in(k, t)
+            if aid == "scripted" and int(self.st.phase) != team_env.OVER:
+                out.append(self.sim.scripted[t](self.st, key=kt))
+            elif aid == "random":
+                out.append(team_scripted.random_action(self.sp, kt))
+            else:
+                out.append(team_scripted.idle_action(self.sp))
+        return jnp.concatenate(out)
+
+    def advance(self, n):
+        sp = self.sp
+        N, P = sp.n, 2 * sp.n
+        frames, events = [], self.pending
+        self.pending = []
+        while len(frames) < n:
+            if int(self.st.phase) == team_env.OVER:
+                self.wait += env.DECISION_DT
+                limit = POST_MATCH if self.score.winner is not None else POST_POINT
+                if self.wait >= limit:
+                    if self.score.winner is not None:
+                        self._new_match()
+                        events.append(self.pending.pop())
+                    else:
+                        new_set = getattr(self.score, "new_set", False)
+                        self.st = self.sim.start(self.st, self.score.set_first) if new_set else self.sim.next(self.st)
+                        self.wait = 0.0
+                        self._rally_reset()
+                        events.append(self._serve_event())
+            holder_before = int(self.st.holder)
+            self.st, _, (fr, evs) = self.sim.step(self.st, self._actions())
+            fr = jax.tree_util.tree_map(np.asarray, fr)
+            evs = jax.tree_util.tree_map(np.asarray, evs)
+            pred = np.asarray(self.st.pred)
+            for k in range(env.SUBSTEPS):
+                self.clock += env.DT
+                t = round(self.clock, 5)
+                bp, bv, pp, pv, pz, ptouch, ph, hold = (x[k] for x in fr)
+                for i in np.flatnonzero(evs.tackle[k]):
+                    self.lunge[int(i)] = t
+                    events.append({"type": "tackle", "t": t, "player": int(i), "pos": _r(bp, 3)})
+                for i in np.flatnonzero(evs.touch[k]):
+                    team = int(i) // N
+                    last_team, cnt = self.seq
+                    serve = bool(evs.serve[k])
+                    self.seq = (team, 3 if serve else (cnt + 1 if last_team == team else 1))
+                    flags = {"serve": serve, "block": bool(evs.block[k][i]), "catch": bool(evs.catch[k][i]),
+                             "tackle": t - self.lunge.get(int(i), -9.0) < team_env.TACKLE_LUNGE + 0.01,
+                             "release": holder_before == i and int(hold) < 0}
+                    incoming = float(np.linalg.norm(self.bv_prev))
+                    events.append({
+                        "type": "hit", "t": t, "player": int(i), "team": team, "serve": serve,
+                        "speed": round(float(evs.launch_speed[k]), 2), "pos": _r(bp, 3),
+                        "kind": classify_team(sp, team, bp, bv, float(pz[i]), self.seq[1], incoming, flags),
+                    })
+                    if flags["release"]:
+                        holder_before = -1
+                if int(hold) >= 0:
+                    holder_before = int(hold)
+                self.bv_prev = bv
+                if evs.bounce[k] and sp.kind == "volleyball":
+                    inside = abs(bp[0]) <= sp.half and abs(bp[1]) <= sp.hw
+                    events.append({"type": "bounce", "t": t, "pos": _r(bp, 3), "in": bool(inside)})
+                for name in ("net", "post", "wall"):
+                    if getattr(evs, name)[k]:
+                        events.append({"type": name, "t": t, "pos": _r(bp, 3)})
+                if evs.point_end[k]:
+                    w = int(self.st.winner)
+                    reason = team_env.REASONS[int(self.st.reason)]
+                    self.score.point(w, reason)
+                    events.append({"type": "point", "t": t, "winner": w, "reason": reason,
+                                   "score": self.score.display()})
+                    if self.score.winner is not None:
+                        events.append({"type": "match_over", "t": t, "winner": self.score.winner})
+                    self.wait = 0.0
+                if (k + 1) % env.FRAME_EVERY == 0:
+                    f = {"t": t, "b": _r(bp), "bv": _r(bv, 3), "bs": [0, 0, 0], "ph": int(ph),
+                         "p": [_r([pp[i][0], pp[i][1], pz[i], pv[i][0], pv[i][1], ptouch[i]]) for i in range(P)],
+                         "pred": _r(pred, 3), "hold": int(hold)}
+                    if sp.kind == "soccer":
+                        f["clk"] = round(float(self.st.clock), 2)
+                    frames.append(f)
+        return frames, events
+
+
 async def handle(ws):
     session = None
     watcher = None
     agents, labels = list_agents()
     await ws.send(json.dumps({
         "type": "hello",
-        "sports": {k: v._asdict() for k, v in SPORTS.items()},
+        "sports": {k: v._asdict() for k, v in {**SPORTS, **TEAM_SPORTS}.items()},
         "agents": agents,
         "labels": labels,
         "frame_dt": env.DT * env.FRAME_EVERY,
@@ -290,7 +467,8 @@ async def handle(ws):
         kind = msg.get("type")
         try:
             if kind == "match":
-                session = Session(msg["sport"], msg["agents"], seed=int(msg.get("seed", 0)))
+                make = TeamSession if msg["sport"] in TEAM_SPORTS else Session
+                session = make(msg["sport"], msg["agents"], seed=int(msg.get("seed", 0)))
                 await ws.send(json.dumps({"type": "match", "sport": msg["sport"], "agents": msg["agents"],
                                           "score": session.score.display()}))
             elif kind == "pull" and session is not None:

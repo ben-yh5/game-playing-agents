@@ -2,7 +2,8 @@
 // ctrl/shift-drag) to orbit and tilt, scroll to zoom toward the cursor, double-click
 // to fly to a spot. Presets fly the camera somewhere and hand control back; the
 // "behind" and "follow" presets keep tracking their subject while you orbit and zoom.
-// Player POV puts the camera in a player's eyes, with a little drag-to-look.
+// Player POV puts the camera in a player's eyes, with a little drag-to-look; in team
+// sports pressing 7 or 8 again moves to the next player of that team.
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import type { Figure } from './figure';
@@ -25,7 +26,7 @@ export const MODES: { mode: Mode; key: string; label: string }[] = [
 export interface CamContext {
   sport: SportConsts;
   dims: HallDims;
-  players: THREE.Vector3[];
+  players: THREE.Vector3[];  // all players, team 0 first
   ball: THREE.Vector3;
   figures: Figure[];
   live: boolean;            // ball in play
@@ -56,6 +57,10 @@ export class Rig {
   private pitchOff = 0;
   private lookIdle = 0;
   private povFov = POV_FOV;
+  /** which player of each team the POV views use, and players per team */
+  povIdx = [0, 0];
+  private perTeam = 1;
+  onPovChange: (team: number, idx: number) => void = () => {};
   // on-screen nav buttons queue moves that are applied smoothly
   private nav = { zoom: 0, yaw: 0, pitch: 0 };
 
@@ -80,6 +85,7 @@ export class Rig {
     window.addEventListener('keydown', (e) => {
       if (typing() || e.metaKey || e.ctrlKey) return;
       const m = MODES.find((x) => x.key === e.key);
+      if (m && isPov(m.mode) && m.mode === this.mode) return this.nextPov();
       if (m) return this.setMode(m.mode);
       const k = e.key.toLowerCase();
       if ('wasdqe'.includes(k) && k.length === 1) {
@@ -138,6 +144,14 @@ export class Rig {
       if (!isPov(this.mode)) return;
       this.povFov = THREE.MathUtils.clamp(this.povFov * Math.pow(1.1, e.deltaY / 100), 30, 100);
     }, { passive: true });
+  }
+
+  /** POV of the next player in the viewed team (team sports) */
+  nextPov() {
+    const t = this.mode === 'pov0' ? 0 : 1;
+    this.povIdx[t] = (this.povIdx[t] + 1) % this.perTeam;
+    this.povReady = false;
+    this.onPovChange(t, this.povIdx[t]);
   }
 
   /** Queue a smooth zoom (log scale, + = out), turn (radians) or tilt (radians, + = lower). */
@@ -201,16 +215,20 @@ export class Rig {
     const s = ctx.sport;
     const tennis = s.name === 'tennis';
     const tt = s.table_z > 0;
-    const scale = tennis ? 1.7 : tt ? 0.45 : 1;
+    const soccer = s.kind === 'soccer';
+    const scale = tennis ? 1.7 : tt ? 0.45 : soccer ? s.half / 8 : 1;
     switch (this.mode) {
       case 'broadcast':
+        // soccer from the side, high on the halfway line; volleyball from behind Red's end
+        if (soccer) return { pos: new THREE.Vector3(0, s.half * 1.15, s.hw + s.half * 1.45), target: new THREE.Vector3(0, 0, 0) };
+        if (s.kind === 'volleyball') return { pos: new THREE.Vector3(-(s.half + 9), 10, 0), target: new THREE.Vector3(0, 0.5, 0) };
         if (tt) return { pos: new THREE.Vector3(-(s.half + 6.5), 4.6, 0), target: new THREE.Vector3(0.2, s.table_z, 0) };
         return {
           pos: new THREE.Vector3(-(s.half + (tennis ? 15 : 8.5)), tennis ? 14 : 8, 0),
           target: new THREE.Vector3(tennis ? -4.5 : -1.8, 0, 0),
         };
       case 'umpire':
-        return { pos: ctx.dims.umpire.clone(), target: new THREE.Vector3(0, tt ? s.table_z : 0.6, 0) };
+        return { pos: ctx.dims.umpire.clone(), target: new THREE.Vector3(0, tt ? s.table_z : s.kind === 'volleyball' ? 1.2 : 0.6, 0) };
       case 'behind0':
       case 'behind1': {
         const sg = this.mode === 'behind0' ? 1 : -1;
@@ -236,14 +254,21 @@ export class Rig {
   }
 
   update(dt: number, ctx: CamContext) {
-    ctx.figures.forEach((f, i) => f.setFirstPerson(this.mode === `pov${i}`));
+    this.perTeam = Math.max(1, ctx.figures.length / 2);
+    this.povIdx = this.povIdx.map((k) => Math.min(k, this.perTeam - 1));
+    const pov = this.povPlayer();
+    ctx.figures.forEach((f, i) => f.setFirstPerson(isPov(this.mode) && i === pov));
     this.applyNav(dt);
     if (isPov(this.mode)) return this.updatePov(dt, ctx);
 
     const c = this.controls;
     // tracked subject (smoothed so the camera doesn't jerk on every hit)
     if (tracks(this.mode)) {
-      const raw = this.mode === 'follow' ? ctx.ball : ctx.players[this.mode === 'behind0' ? 0 : 1];
+      // a team is tracked by its centroid
+      const t = this.mode === 'behind0' ? 0 : 1;
+      const team = ctx.players.slice(t * this.perTeam, (t + 1) * this.perTeam);
+      const raw = this.mode === 'follow' ? ctx.ball
+        : team.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / team.length);
       const want = raw.clone();
       if (this.mode !== 'follow') want.setY(0);
       if (!this.hasSubject) {
@@ -305,9 +330,14 @@ export class Rig {
     if (this.cam.position.y < 0.15) this.cam.position.y = 0.15;
   }
 
+  /** index of the player whose eyes the POV view uses */
+  povPlayer() {
+    const t = this.mode === 'pov0' ? 0 : 1;
+    return t * this.perTeam + this.povIdx[t];
+  }
+
   private updatePov(dt: number, ctx: CamContext) {
-    const i = this.mode === 'pov0' ? 0 : 1;
-    const fig = ctx.figures[i];
+    const fig = ctx.figures[this.povPlayer()];
     if (!fig) return;
     const eye = fig.eye();
     // look where a player would: at the ball while it's live and in front, else ahead

@@ -10,6 +10,12 @@ Self-play agents for physical racket sports (badminton, tennis, pickleball and t
   kitchen (non-volley zone), the two-bounce rule and side-out scoring.
   Table tennis bounces the ball on a raised table (floor contact ends the rally), with
   strong drag and spin, serves that touch both courts, obstruction and games to 11.
+- `sim/team_env.py` team sports with N players a side: futsal-like soccer 2v2 (20 x 12 m,
+  2 x 1 m goals, no keepers) and 3v3 (28 x 16 m, futsal goals and keepers) inside boards, with
+  rolling friction, posts, tackles and a stopped clock over two 3-minute halves; and beach
+  volleyball 2v2 (8 x 16 m, 2.43 m net) with three touches, double contact, antennae, net
+  touches, blocks, rotating servers and sets to 21/15. `sim/team_scripted.py` has hand-written
+  team strategies for both (no training yet).
 - `server/` websocket server that runs the sim live and streams 60 Hz frames.
 - `viewer/` Vite + Three.js viewer: indoor hall, free-fly camera, playback, training dashboard.
 - `train/` PPO self-play against a pool of past snapshots.

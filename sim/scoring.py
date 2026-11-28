@@ -176,6 +176,68 @@ class TableTennisScore:
                 "server": self.server, "winner": self.winner}
 
 
+class SoccerScore:
+    """Goals over two halves. The env runs the (stopped) clock and decides the kick-offs;
+    the match winner is 2 for a draw."""
+
+    server = None
+
+    def __init__(self):
+        self.goals = [0, 0]
+        self.half = 0
+        self.winner = None
+
+    def point(self, w, reason):
+        if self.winner is not None:
+            return
+        if reason == "goal":
+            self.goals[w] += 1
+        elif reason == "half_time":
+            self.half = 1
+        elif reason == "full_time":
+            a, b = self.goals
+            self.winner = 0 if a > b else 1 if b > a else 2
+
+    def display(self):
+        return {"points": [str(g) for g in self.goals], "games": [], "sets": None, "server": None,
+                "winner": self.winner, "half": self.half}
+
+
+class VolleyballScore:
+    """Beach volleyball: rally scoring, sets to 21 (a deciding third set to 15), win by 2
+    with no cap, best of 3 (FIVB Beach Rules 6.1-6.3). The env rotates the servers; this
+    tracks points and sets, and which team serves first in a set: the one that did not
+    serve first in the previous set (the third set's coin toss is replaced by the same rule)."""
+
+    def __init__(self):
+        self.points = [0, 0]
+        self.sets = [0, 0]
+        self.server = 0            # serving team
+        self.set_first = 0
+        self.new_set = False       # the last point ended a set
+        self.winner = None
+
+    def point(self, w, reason=None):
+        self.new_set = False
+        if self.winner is not None or w not in (0, 1):
+            return
+        self.points[w] += 1
+        self.server = w
+        target = 15 if sum(self.sets) == 2 else 21
+        if self.points[w] >= target and self.points[w] - self.points[1 - w] >= 2:
+            self.sets[w] += 1
+            self.points = [0, 0]
+            self.new_set = True
+            self.set_first = self.server = 1 - self.set_first
+            if self.sets[w] == 2:
+                self.winner = w
+
+    def display(self):
+        return {"points": [str(p) for p in self.points], "games": list(self.sets), "sets": list(self.sets),
+                "server": self.server, "winner": self.winner}
+
+
 def make_score(sport_name):
     return {"badminton": BadmintonScore, "tennis": TennisScore, "pickleball": PickleballScore,
-            "table_tennis": TableTennisScore}[sport_name]()
+            "table_tennis": TableTennisScore, "soccer_2v2": SoccerScore, "soccer_3v3": SoccerScore,
+            "volleyball": VolleyballScore}[sport_name]()

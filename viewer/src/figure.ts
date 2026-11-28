@@ -2,6 +2,8 @@
 // feet plant and step toward where the body is heading, legs and arms are solved
 // with two-bone IK, the torso turns into the shot, and the racket meets the ball
 // at the real contact point (known ahead of time from the buffered hit events).
+// Team sports have no racket: the kicking foot, the forearms (bump), the hands (set,
+// catch) or the hitting hand (spike, serve) go to the contact point instead.
 import * as THREE from 'three';
 import { C, matte, shadows } from './look';
 
@@ -20,6 +22,25 @@ export interface HitCue {
   dt: number;               // contact time minus now (>0 upcoming, <0 just happened)
   pos: THREE.Vector3;       // contact point (three coords)
   serve: boolean;
+  kind?: string;            // team sports: the contact's label from the server (pass, spike, ...)
+}
+
+const KICKS = new Set(['pass', 'shot', 'touch', 'chip', 'clearance']);
+const BUMPS = new Set(['pass', 'dig', 'bump set', 'free ball']);
+const SWINGS = new Set(['spike', 'shot', 'jump serve', 'float serve']);
+
+export interface TeamOpts {
+  hold: THREE.Vector3 | null;   // the ball, when this keeper holds it
+  keeper: boolean;
+  volley: boolean;
+}
+
+/** smooth 0 -> 1 -> 0 window: rises over [a, b], holds to c, falls by d */
+function win(s: number, a: number, b: number, c: number, d: number) {
+  if (s <= a || s >= d) return 0;
+  if (s < b) return ease((s - a) / (b - a));
+  if (s <= c) return 1;
+  return 1 - ease((s - c) / (d - c));
 }
 
 type Swing = 'forehand' | 'backhand' | 'overhead' | 'under';
@@ -86,6 +107,7 @@ export class Figure {
   facing = new THREE.Vector3(0, 0, 1);
   private ready = false;
   private phase = 0;
+  private team: boolean;
 
   constructor(shirt: string, sport: string) {
     const b = (name: string, bone: Bone) => {
@@ -116,6 +138,8 @@ export class Figure {
     this.racket = pickle ? this.buildPaddle() : tt ? this.buildBat() : this.buildRacket(tennis);
     this.root.add(this.head, ...this.hands, ...this.shoes, this.racket);
     shadows(this.root);
+    this.team = sport.startsWith('soccer') || sport === 'volleyball';
+    this.racket.visible = !this.team;
   }
 
   /** where this player's eyes are (for the first-person camera) */
@@ -385,6 +409,223 @@ export class Figure {
     const x = new THREE.Vector3().crossVectors(y, z);
     this.racket.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
     this.racket.position.copy(this.hands[1].position).addScaledVector(y, -0.06);
+
+    // ---- trunk and head
+    this.bones.hips.place(pelvis.clone().addScaledVector(UP, -0.08), pelvis.clone().addScaledVector(spine, 0.1), fwd);
+    this.bones.torso.place(pelvis.clone().addScaledVector(spine, 0.06), chest.clone().addScaledVector(spine, 0.02), fTw);
+    const neckTop = chest.clone().addScaledVector(spine, 0.13);
+    this.bones.neck.place(chest, neckTop);
+    this.head.position.copy(neckTop).addScaledVector(spine, 0.1);
+    this.head.rotation.set(0, this.yaw + twist * 0.4, 0);
+  }
+
+  /** Team sports: the same body, with kicks, tackles, keeper hands and volleyball contacts
+   *  instead of racket strokes. */
+  updateTeam(dt: number, pos: THREE.Vector3, vel: THREE.Vector3, face: THREE.Vector3, cue: HitCue | null, o: TeamOpts) {
+    const ground = new THREE.Vector3(pos.x, 0, pos.z);
+    const speed = Math.hypot(vel.x, vel.z);
+    const k = Math.min(speed / 5, 1);
+    const air = pos.y > 0.02;
+
+    const target = Math.atan2(face.x - pos.x, face.z - pos.z);
+    if (!this.ready) this.yaw = target;
+    let d = target - this.yaw;
+    d = Math.atan2(Math.sin(d), Math.cos(d));
+    this.yaw += d * Math.min(1, dt * 7);
+    const fwd = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    this.facing.copy(fwd);
+    const right = new THREE.Vector3().crossVectors(fwd, UP);
+
+    const s = cue ? -cue.dt : 99;          // seconds since contact (negative before it)
+    const kind = cue?.kind ?? '';
+    const w = cue ? Math.exp(-((s / 0.22) ** 2)) : 0;
+    const toBall = cue ? cue.pos.clone().sub(ground).setY(0) : fwd.clone();
+    const dirB = toBall.lengthSq() > 1e-6 ? toBall.clone().normalize() : fwd.clone();
+    const kick = !o.volley && KICKS.has(kind) && s > -0.35 && s < 0.32;
+    const slide = kind === 'tackle' || kind === 'lunge' ? win(s, -0.08, 0.05, 0.35, 0.7) : 0;
+    const bump = o.volley && BUMPS.has(kind) ? win(s, -0.5, -0.2, 0.08, 0.3) : 0;
+    const catching = (kind === 'catch' || kind === 'save') ? win(s, -0.4, -0.1, 0.05, 0.2) : 0;
+
+    // ---- pelvis and torso
+    const low = cue ? clamp(1.0 - cue.pos.y, 0, 0.6) : 0;
+    const crouch = 0.07 + 0.05 * k + bump * (0.12 + 0.3 * low) + 0.4 * slide + catching * 0.5 * low
+      + (o.keeper && !cue ? 0.08 : 0);
+    this.phase += dt * (4 + speed * 2.2);
+    const bob = air ? 0 : Math.abs(Math.sin(this.phase)) * 0.03 * k;
+    const pelvis = ground.clone().setY(pos.y + STAND - crouch + bob);
+    const lean = new THREE.Vector3().addScaledVector(fwd, 0.12 + 0.12 * k).addScaledVector(vel, 0.02);
+    if (kind === 'header') lean.addScaledVector(dirB, 0.45 * w).addScaledVector(UP, -0.1 * w);
+    lean.addScaledVector(fwd, -0.35 * slide + 0.15 * bump);
+    const spine = UP.clone().add(lean).normalize();
+    const chest = pelvis.clone().addScaledVector(spine, TORSO);
+    const swing = o.volley && SWINGS.has(kind);
+    const twist = swing ? track(s, 0, -0.6, 0.1, 0.4) : kick ? 0.25 * w : 0;
+    const tq = new THREE.Quaternion().setFromAxisAngle(UP, twist);
+    const rTw = right.clone().applyQuaternion(tq);
+    const fTw = fwd.clone().applyQuaternion(tq);
+    const shL = chest.clone().addScaledVector(rTw, -SHOULDER).addScaledVector(spine, -0.04);
+    const shR = chest.clone().addScaledVector(rTw, SHOULDER).addScaledVector(spine, -0.04);
+    const hipL = pelvis.clone().addScaledVector(right, -HIP);
+    const hipR = pelvis.clone().addScaledVector(right, HIP);
+
+    // ---- feet: step toward homes under the hips; a kick or slide takes over a foot
+    const homes = [-1, 1].map((sd, i) => ground.clone().addScaledVector(right, sd * 0.17)
+      .addScaledVector(fwd, i ? 0.06 : -0.06).addScaledVector(vel, 0.12));
+    if (!this.ready) {
+      this.feet = homes.map((h) => ({ pos: h.clone(), from: h.clone(), to: h.clone(), t: 0, dur: 0.2, stepping: false }));
+      this.ready = true;
+    }
+    const busy = [false, kick || slide > 0];
+    if (air) {
+      this.feet.forEach((f, i) => {
+        f.stepping = false;
+        f.pos.copy(homes[i]).setY(pos.y + (i ? 0.12 : 0.18));
+      });
+    } else {
+      for (const f of this.feet) if (!f.stepping && f.pos.y > 0) f.pos.y = 0;
+      if (!this.feet.some((f, i) => f.stepping || busy[i])) {
+        const err = this.feet.map((f, i) => f.pos.distanceTo(homes[i]));
+        const i = err[0] > err[1] ? 0 : 1;
+        if (err[i] > 0.12 + 0.1 * (1 - k)) {
+          const f = this.feet[i];
+          f.dur = clamp(0.26 - 0.02 * speed, 0.12, 0.26);
+          f.from.copy(f.pos);
+          f.to.copy(homes[i]).addScaledVector(vel, f.dur * 0.5);
+          f.t = 0;
+          f.stepping = true;
+        }
+      }
+      for (const f of this.feet) {
+        if (!f.stepping) continue;
+        f.t += dt;
+        const p = Math.min(f.t / f.dur, 1);
+        f.pos.lerpVectors(f.from, f.to, ease(p));
+        f.pos.y = Math.sin(Math.PI * p) * (0.07 + 0.05 * k);
+        if (p >= 1) f.stepping = false;
+      }
+    }
+    if (kick && cue) {
+      // plant beside the ball, swing the other foot back, through the ball and up
+      const small = kind === 'touch';
+      const ballG = cue.pos.clone().setY(0);
+      const plant = ballG.clone().addScaledVector(dirB, -0.22).addScaledVector(right, -0.24);
+      this.feet[0].stepping = false;
+      this.feet[0].pos.lerp(plant, Math.min(1, dt * 12)).setY(0);
+      const back = ballG.clone().addScaledVector(dirB, small ? -0.3 : -0.55).setY(small ? 0.12 : 0.32);
+      const hit = cue.pos.clone().addScaledVector(dirB, -0.12).setY(Math.max(cue.pos.y - 0.06, 0.04));
+      const follow = cue.pos.clone().addScaledVector(dirB, small ? 0.2 : 0.5).setY(small ? 0.12 : 0.45);
+      const f = this.feet[1];
+      f.stepping = false;
+      if (s < -0.1) f.pos.lerpVectors(f.pos.clone(), back, ease(clamp((s + 0.35) / 0.25, 0, 1)));
+      else if (s < 0) f.pos.lerpVectors(back, hit, ((s + 0.1) / 0.1) ** 2);
+      else if (s < 0.18) f.pos.lerpVectors(hit, follow, ease(s / 0.18));
+      else f.pos.lerpVectors(follow, homes[1], ease((s - 0.18) / 0.14));
+    } else if (slide > 0 && cue) {
+      const f = this.feet[1];
+      f.stepping = false;
+      f.pos.lerpVectors(homes[1], cue.pos.clone().setY(0.06), slide);
+    }
+
+    // ---- legs
+    const joint = new THREE.Vector3();
+    const end = new THREE.Vector3();
+    [hipL, hipR].forEach((hip, i) => {
+      const side = i ? 'R' : 'L';
+      const ankle = this.feet[i].pos.clone().setY(this.feet[i].pos.y + ANKLE);
+      const pole = fwd.clone().addScaledVector(right, (i ? 1 : -1) * 0.15);
+      ik(hip, ankle, THIGH, SHIN, pole, joint, end);
+      this.bones[`thigh${side}`].place(hip, joint);
+      this.bones[`shin${side}`].place(joint, end);
+      const shoe = this.shoes[i];
+      shoe.position.copy(end).setY(end.y - ANKLE + 0.045).addScaledVector(fwd, 0.04);
+      shoe.rotation.set(0, this.yaw, 0);
+    });
+
+    // ---- arms
+    const reachTo = (sh: THREE.Vector3, p: THREE.Vector3) => {
+      const dd = p.clone().sub(sh);
+      return sh.clone().addScaledVector(dd.normalize(), Math.min(dd.length() || 0, UPPER + FORE - 0.01));
+    };
+    const at = (o_: THREE.Vector3, a: number, b: number, c: number) =>
+      o_.clone().addScaledVector(fTw, a).addScaledVector(rTw, b).addScaledVector(UP, c);
+    let hl: THREE.Vector3;
+    let hr: THREE.Vector3;
+    let poleL = rTw.clone().multiplyScalar(-0.6).addScaledVector(UP, -0.6).addScaledVector(fTw, -0.2);
+    let poleR = rTw.clone().multiplyScalar(0.6).addScaledVector(UP, -0.6).addScaledVector(fTw, -0.2);
+    const pump = 0.22 * Math.sin(this.phase) * k;
+    if (o.volley) {
+      hl = at(chest, 0.32, -0.16, -0.38);
+      hr = at(chest, 0.32, 0.16, -0.38);
+      if (air && !swing) {
+        // block (or any jump without an attack): both arms straight up, a little forward
+        hl = at(shL, 0.12, 0.02, 0.56);
+        hr = at(shR, 0.12, -0.02, 0.56);
+        poleL = rTw.clone().multiplyScalar(-1).addScaledVector(fTw, -0.3);
+        poleR = rTw.clone().addScaledVector(fTw, -0.3);
+      }
+      if (cue && bump > 0) {
+        // forearms joined into a platform at the contact point
+        const c = reachTo(chest.clone().addScaledVector(UP, -0.05), cue.pos);
+        hl.lerp(c.clone().addScaledVector(rTw, -0.03), bump);
+        hr.lerp(c.clone().addScaledVector(rTw, 0.03), bump);
+      } else if (cue && kind === 'set') {
+        const up = win(s, -0.6, -0.25, 0.05, 0.35);
+        const brow = this.head.position.clone().addScaledVector(fTw, 0.16).addScaledVector(UP, 0.12);
+        const c = s < 0 ? brow : cue.pos.clone().addScaledVector(UP, 0.15);
+        hl.lerp(c.clone().addScaledVector(rTw, -0.09), up);
+        hr.lerp(c.clone().addScaledVector(rTw, 0.09), up);
+        poleL = rTw.clone().multiplyScalar(-1).addScaledVector(UP, -0.2);
+        poleR = rTw.clone().addScaledVector(UP, -0.2);
+      } else if (cue && swing) {
+        // cock the hitting arm high behind, whip it to the ball, follow through low
+        const cocked = at(shR, -0.25, 0.08, 0.28);
+        const hit = reachTo(shR, cue.pos);
+        const follow = at(pelvis, 0.35, 0.1, 0.1);
+        if (s < -0.5) {
+          // still in the ready pose
+        } else if (s < -0.12) hr = hr.clone().lerp(cocked, ease((s + 0.5) / 0.38));
+        else if (s < 0) hr = cocked.clone().lerp(hit, ((s + 0.12) / 0.12) ** 2);
+        else if (s < 0.25) hr = hit.clone().lerp(follow, ease(s / 0.25));
+        else hr = follow.clone().lerp(hr, ease(Math.min((s - 0.25) / 0.4, 1)));
+        poleR = rTw.clone().multiplyScalar(0.6).addScaledVector(UP, 0.3).addScaledVector(fTw, -0.3);
+        if (s < 0.05) hl = shL.clone().addScaledVector(cue.pos.clone().sub(shL).normalize(), 0.5);
+      }
+    } else {
+      // running arms pump; arms out for balance on a kick; keeper hands ready in front
+      hl = shL.clone().addScaledVector(UP, -0.42).addScaledVector(fwd, -pump).addScaledVector(right, -0.06);
+      hr = shR.clone().addScaledVector(UP, -0.42).addScaledVector(fwd, pump).addScaledVector(right, 0.06);
+      if (o.keeper && !o.hold) {
+        hl = at(chest, 0.3, -0.28, -0.25);
+        hr = at(chest, 0.3, 0.28, -0.25);
+      }
+      if (kick) {
+        const b = w * (kind === 'touch' ? 0.4 : 1);
+        hl.lerp(at(shL, 0.15, -0.38, -0.12), b);
+        hr.lerp(at(shR, -0.15, 0.3, -0.22), b);
+      }
+      if (cue && catching > 0) {
+        hl.lerp(reachTo(shL, cue.pos.clone().addScaledVector(rTw, -0.1)), catching);
+        hr.lerp(reachTo(shR, cue.pos.clone().addScaledVector(rTw, 0.1)), catching);
+      }
+      if (o.hold) {
+        hl = reachTo(shL, o.hold.clone().addScaledVector(rTw, -0.12));
+        hr = reachTo(shR, o.hold.clone().addScaledVector(rTw, 0.12));
+      }
+      if (cue && kind === 'throw') {
+        const t = win(s, -0.45, -0.15, 0.0, 0.35);
+        const back = at(shR, -0.3, 0.1, 0.3);
+        const out = at(shR, 0.5, -0.05, 0.15);
+        hr.lerp(s < 0 ? back : out, t);
+      }
+    }
+    ik(shR, hr, UPPER, FORE, poleR, joint, end);
+    this.bones.upperR.place(shR, joint);
+    this.bones.foreR.place(joint, end);
+    this.hands[1].position.copy(end);
+    ik(shL, hl, UPPER, FORE, poleL, joint, end);
+    this.bones.upperL.place(shL, joint);
+    this.bones.foreL.place(joint, end);
+    this.hands[0].position.copy(end);
 
     // ---- trunk and head
     this.bones.hips.place(pelvis.clone().addScaledVector(UP, -0.08), pelvis.clone().addScaledVector(spine, 0.1), fwd);
