@@ -225,6 +225,9 @@ function onMessage(m: any) {
       toast(`Started ${m.name}`);
       trainPage.select(m.name);
       break;
+    case 'run_deleted':
+      toast(`Deleted ${m.name}`);
+      break;
     case 'run_stopped':
       toast(`Stopped ${m.name}`);
       break;

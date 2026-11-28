@@ -75,8 +75,12 @@ export class TrainPage {
     this.dirty = true;
   }
 
-  applyDelta(changes: (Run & { added?: boolean })[]) {
+  applyDelta(changes: (Run & { added?: boolean; removed?: boolean })[]) {
     for (const c of changes) {
+      if (c.removed) {
+        this.runs.delete(c.name);
+        continue;
+      }
       const old = this.runs.get(c.name);
       if (c.added || !old) {
         this.runs.set(c.name, c);
@@ -174,12 +178,22 @@ export class TrainPage {
           this.send({ type: 'stop_run', name: r.name });
       };
       actions.appendChild(b);
-    } else if (r.progress?.done) {
-      const b = document.createElement('button');
-      b.textContent = 'Play more seasons';
-      b.className = 'primary';
-      b.onclick = () => this.openContinue(r);
-      actions.appendChild(b);
+    } else {
+      const del = document.createElement('button');
+      del.textContent = 'Delete';
+      del.className = 'danger';
+      del.onclick = () => {
+        if (confirm(`Delete ${r.name} permanently? All ${r.progress?.done ?? 0} seasons and its players are removed. This can't be undone.`))
+          this.send({ type: 'delete_run', name: r.name });
+      };
+      actions.appendChild(del);
+      if (r.progress?.done) {
+        const b = document.createElement('button');
+        b.textContent = 'Play more seasons';
+        b.className = 'primary';
+        b.onclick = () => this.openContinue(r);
+        actions.appendChild(b);
+      }
     }
     return h;
   }

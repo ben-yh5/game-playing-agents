@@ -3,6 +3,7 @@ and incremental updates so a browser can follow running runs live."""
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -137,6 +138,9 @@ def deltas(seen: dict):
             new = rows[prev[0]:]
             out.append({**s, ("seasons" if s["kind"] == "evolution" else "metrics"): new})
         seen[d.name] = (len(rows), s["status"])
+    for name in [n for n in seen if not (RUNS / n / "config.json").exists()]:
+        out.append({"name": name, "removed": True})
+        del seen[name]
     return out
 
 
@@ -200,6 +204,16 @@ def continue_run(spec: dict) -> str:
         raise ValueError(f"{name} is already running")
     _launch(name, ["--name", name, *_seasons(spec), *_settings(spec, False)])
     return name
+
+
+def delete_run(name: str):
+    """Permanently delete a tournament (all its seasons) and its log. Refuses while it runs."""
+    if not NAME_RE.match(name) or not (RUNS / name / "config.json").exists():
+        raise ValueError(f"no tournament called {name}")
+    if run_pids(name):
+        raise ValueError(f"{name} is running; pause it before deleting")
+    shutil.rmtree(RUNS / name)
+    (RUNS / f"{name}.log").unlink(missing_ok=True)
 
 
 def stop_run(name: str):

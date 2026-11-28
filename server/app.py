@@ -16,6 +16,7 @@ A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
   client -> start_run  {spec: {name, sport, seasons, settings...}} new tournament
   client -> continue_run {spec: {name, seasons, settings...}} / stop_run {name}
   client -> season {name, season}                     one season's standings and stats
+  client -> delete_run {name}                         delete a paused tournament for good
 
 Agent ids: "scripted", "random", "idle", "<run>/<checkpoint>" from runs/, or
 "evo/<run>/<season>/<player id>" for an evolved player.
@@ -539,6 +540,9 @@ async def handle(ws):
             elif kind == "continue_run":
                 name = runlib.continue_run(msg.get("spec", {}))
                 await ws.send(json.dumps({"type": "run_started", "name": name}))
+            elif kind == "delete_run":
+                runlib.delete_run(str(msg.get("name", "")))
+                await ws.send(json.dumps({"type": "run_deleted", "name": msg.get("name")}))
             elif kind == "stop_run":
                 n = runlib.stop_run(str(msg.get("name", "")))
                 await ws.send(json.dumps({"type": "run_stopped", "name": msg.get("name"), "processes": n}))
