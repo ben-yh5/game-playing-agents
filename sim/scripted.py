@@ -8,6 +8,14 @@ yardstick in tournaments). Styles are what style tournaments evolve.
   touch       how often it plays short (drops, dinks, pushes) instead of deep
   width       how wide it aims, toward the sidelines
   position    where it waits: deep behind the baseline (0) or up toward the net (1)
+
+Tennis players can instead be given a tactic (an RL player's plan, numbers in [-1, 1]); it
+replaces the shot choice and the waiting spot, and the body still moves and swings as above.
+  depth   where the shot lands: short (-1, a drop), mid-court (0) or at the baseline (1)
+  side    across the court, left sideline (-1) to right sideline (1); for a serve, the T to wide
+  pace    soft (-1) to flat out (1)
+  height  how high it clears the net: skimming the tape (-1) to a high loopy ball (1)
+  wait    where it waits: well behind the baseline (-1) to inside the service line (1)
 """
 import jax
 import jax.numpy as jnp
@@ -16,6 +24,7 @@ from . import env
 from .sports import Sport
 
 STYLE = ("aggression", "power", "margin", "touch", "width", "position")
+TACTIC = ("depth", "side", "pace", "height", "wait")
 DEFAULT_STYLE = jnp.full(len(STYLE), 0.5)
 AGG, POW, MAR, TOU, WID, POS = range(len(STYLE))
 DEADBAND = 0.12          # closer than this to where it wants to be, a player stands still
@@ -62,7 +71,10 @@ def _lv(x, lo, mid, hi):
     return jnp.where(x < 0.5, lo + (mid - lo) * 2.0 * x, mid + (hi - mid) * (2.0 * x - 1.0))
 
 
-def action(sp: Sport, st: env.State, i: int, key, style=None):
+def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
+    if tactic is not None:
+        assert sp.name == "tennis", "tactics are for tennis players"
+        dep, sid, pac, hgt, wai = ((jnp.clip(tactic[j], -1.0, 1.0) + 1.0) * 0.5 for j in range(len(TACTIC)))
     s = DEFAULT_STYLE if style is None else jnp.asarray(style)
     agg, pw, mar, tou, wid, pos = (s[j] for j in range(len(STYLE)))
     m = env.M[i]
@@ -110,6 +122,8 @@ def action(sp: Sport, st: env.State, i: int, key, style=None):
         target = jnp.where(before, pred + dir_h * jnp.clip(0.12 * vh, 0.3, 1.0), ball[:2] + dir_h * 0.2)
         target = target + jnp.array([-0.3, 0.0])
     else:
+        if tactic is not None:
+            home = jnp.array([_lv(wai, -sp.half - 2.0, -sp.half - 0.5, -6.0), 0.0])
         dir_h = bvel[:2] / (jnp.linalg.norm(bvel[:2]) + 1e-6)
         # before the bounce run to where it will be ~2.5 m after bouncing; after it, meet it early
         target = jnp.where(st.bounces == 0, pred + dir_h * 2.5, pred - dir_h * 1.5)
@@ -186,6 +200,12 @@ def action(sp: Sport, st: env.State, i: int, key, style=None):
         ty = jax.random.uniform(k2, (), minval=-y_max, maxval=y_max)
         speed = jnp.where(drop, -0.6, _lv(pw, -0.15, 0.15, 0.45) + jnp.where(attack, 0.3, 0.0))
         smash = jnp.array(False)
+        if tactic is not None:
+            tx = _lv(dep, 2.5, 9.0, 11.3)
+            ty = _lv(sid, -3.8, 0.0, 3.8)
+            speed = _lv(pac, -0.6, 0.15, 0.75)
+            # a short ball has to be soft to land short: slow down toward drop pace below 6.5 m
+            speed = speed - (speed + 0.6) * jnp.clip((6.5 - tx) / 4.0, 0.0, 1.0)
     if tt:
         # anywhere on the receiver's court, short or long, with back- or topspin
         k6, k7, k8 = jax.random.split(jax.random.fold_in(k1, 9), 3)
@@ -199,10 +219,14 @@ def action(sp: Sport, st: env.State, i: int, key, style=None):
     else:
         srv_ty = st.side * (1.2 if sp.floor_stops else 1.5 if pickle else 2.0)
         srv_tx = 2.6 if sp.floor_stops else 5.0 if pickle else 5.4
+        srv_speed = -0.5 if sp.floor_stops else 0.65 if pickle else -0.3
+        if tactic is not None:
+            srv_ty = st.side * _lv(sid, 0.3, 2.0, 3.8)
+            srv_speed = _lv(pac, -0.6, -0.3, 0.3)
         tx = jnp.where(serving, srv_tx, tx)
         ty = jnp.where(serving, srv_ty, ty)
         # pickleball serve ~40 mph (18 m/s): 8 + 12 * (a + 1) / 2
-        speed = jnp.where(serving, -0.5 if sp.floor_stops else 0.65 if pickle else -0.3, speed)
+        speed = jnp.where(serving, srv_speed, speed)
 
     # swing only once the ball is already in reach, so the aim uses the true contact point
     to_ball = ball - centre
@@ -225,6 +249,8 @@ def action(sp: Sport, st: env.State, i: int, key, style=None):
                        _solve_elevation(sp, c, a, m, tx, False, 0.04, smash))
     else:
         clearance = jnp.where(serving, 0.15, 0.3 if sp.floor_stops else 0.15 if pickle else 0.5) * _lv(mar, 0.4, 1.0, 2.0)
+        if tactic is not None:
+            clearance = jnp.where(serving, 0.15, _lv(hgt, 0.15, 0.5, 1.5))
         a5 = _solve_elevation(sp, contact * jnp.array([m, m, 1.0]), a, m, tx, serving, clearance,
                               smash & ~serving)
 

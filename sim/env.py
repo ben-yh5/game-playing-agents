@@ -32,6 +32,7 @@ OBS_DIM_TRAITS = OBS_DIM + 5      # + own height, own span, own hand, opponent's
 HAND_OFFSET = 0.2                 # the reach centre sits this share of the reach toward the racket side
 BACKHAND = 0.3                    # extra shot difficulty on the backhand side
 HIST = 8                          # decision steps of world history kept for reaction delays (0.4 s)
+TACTIC_DIM = 5                    # an RL tactics player's plan (see scripted.TACTIC)
 SNAP = 20                         # ball pos/vel/spin, both players' pos/vel, landing prediction
 TIRE_T = 15.0                     # seconds of rally after which a player is fully tired
 PRED_DT = 1.0 / 60.0
@@ -75,6 +76,7 @@ class State(NamedTuple):
     body: jax.Array           # (2, traits.DIM) height, arm span, hand (+1/-1, 0 none), reaction, misread
     hist: jax.Array           # (HIST, SNAP) what the world looked like, newest first
     misread: jax.Array        # (2, 2) each player's misjudgement of the current shot's landing (unit)
+    tactic: jax.Array         # (2, TACTIC_DIM) each tactics player's plan, held between decisions
 
 
 class Events(NamedTuple):
@@ -230,7 +232,7 @@ def init_state(sp: Sport, key, server=0, side=1) -> State:
         t=jnp.float32(0.0), server=jnp.int32(server), side=jnp.int32(side),
         attempt=jnp.int32(0), winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
         point_idx=jnp.int32(0), pred=z(3), key=key, body=jnp.asarray(np.stack([tr.DEFAULT] * 2)),
-        hist=z((HIST, SNAP)), misread=z((2, 2)),
+        hist=z((HIST, SNAP)), misread=z((2, 2)), tactic=z((2, TACTIC_DIM)),
     )
     return start_point(sp, st, server, side)
 

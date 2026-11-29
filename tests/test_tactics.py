@@ -1,0 +1,73 @@
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from sim import env, scripted, traits as tr
+from sim.sports import TENNIS
+from train import tactics
+
+sp = TENNIS
+
+
+def plan(**kw):
+    t = np.zeros(env.TACTIC_DIM, np.float32)
+    for k, v in kw.items():
+        t[scripted.TACTIC.index(k)] = v
+    return jnp.asarray(t)
+
+
+@jax.jit
+def _step(st, key, plans):
+    st = tactics.hold(st, plans, tactics.deciding(st))
+    st2, ev, _ = env.step(sp, st, tactics.play(sp, st, key))
+    return jax.lax.cond(ev.point_end, lambda s: env.next_point(sp, s), lambda s: s, st2), ev
+
+
+def rally(p0, p1, steps=3000, seed=0):
+    """Player 0's landing spots (its own frame), its hits and decisions, vs a fixed-plan player 1."""
+    st = env.with_bodies(env.init_state(sp, jax.random.PRNGKey(seed)), np.stack([tr.DEFAULT] * 2))
+    key = jax.random.PRNGKey(seed + 1)
+    plans = jnp.stack([p0, p1])
+    lands, hits, decisions, points, last = [], 0, 0, 0, -1
+    for _ in range(steps):
+        key, k = jax.random.split(key)
+        decisions += int(tactics.deciding(st)[0])
+        st, ev = _step(st, k, plans)
+        hits += int(ev.hit[0])
+        points += int(ev.point_end)
+        if bool(ev.hit.any()):
+            last = int(np.argmax(np.asarray(ev.hit)))
+        if bool(ev.bounce) and last == 0 and st.bounces == 1:
+            lands.append(np.asarray(st.ball_pos[:2]) * env.M[0])
+    return np.array(lands).reshape(-1, 2), hits, decisions, points
+
+
+def test_a_plan_sets_where_the_shots_land():
+    deep, _, _, _ = rally(plan(depth=0.8), plan())
+    short, _, _, _ = rally(plan(depth=-0.8), plan())
+    right, _, _, _ = rally(plan(side=0.8), plan())
+    left, _, _, _ = rally(plan(side=-0.8), plan())
+    assert len(deep) > 10 and len(short) > 10
+    assert np.median(deep[:, 0]) > np.median(short[:, 0]) + 3.0
+    assert np.median(right[:, 1]) > np.median(left[:, 1]) + 2.0
+
+
+def test_the_middle_plan_keeps_a_rally_going():
+    _, hits, _, points = rally(plan(), plan())
+    assert points > 5 and hits / points > 2.0
+
+
+def test_a_player_decides_once_per_shot_it_faces():
+    _, hits, decisions, points = rally(plan(), plan())
+    # one decision per point set up (serves and second serves) and one per opponent shot read
+    assert decisions <= 2 * points + hits + 5
+    assert decisions >= points + 0.5 * hits
+
+
+def test_wait_moves_where_a_player_waits():
+    st = env.init_state(sp, jax.random.PRNGKey(0), server=0)
+    st = st._replace(p_pos=jnp.zeros((2, 2)).at[:, 0].set(jnp.array([-12.0, 12.0])))
+    k = jax.random.PRNGKey(1)
+    back = scripted.action(sp, st, 1, k, tactic=plan(wait=-1.0))[0]
+    up = scripted.action(sp, st, 1, k, tactic=plan(wait=1.0))[0]
+    assert up > back
