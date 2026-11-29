@@ -133,9 +133,9 @@ def list_comparisons():
 
 
 def is_tournament(d: Path):
-    """A style tournament (the only kind the site shows; older network/RL runs stay on disk)."""
+    """A style or RL tactics tournament (the kinds the site shows; older network/RL runs stay on disk)."""
     cfg = d / "config.json"
-    return cfg.exists() and json.loads(cfg.read_text()).get("engine") == "style"
+    return cfg.exists() and json.loads(cfg.read_text()).get("engine") in ("style", "tactics")
 
 
 def deltas(seen: dict):
@@ -216,7 +216,10 @@ def continue_run(spec: dict) -> str:
         raise ValueError(f"no tournament called {name} with a finished season")
     if run_pids(name):
         raise ValueError(f"{name} is already running")
-    _launch(name, ["--name", name, *_seasons(spec), *_settings(spec)])
+    if json.loads((d / "config.json").read_text()).get("engine") == "tactics":
+        _launch(name, ["--name", name, *_seasons(spec)], module="train.league")
+    else:
+        _launch(name, ["--name", name, *_seasons(spec), *_settings(spec)])
     return name
 
 

@@ -71,3 +71,23 @@ def test_wait_moves_where_a_player_waits():
     back = scripted.action(sp, st, 1, k, tactic=plan(wait=-1.0))[0]
     up = scripted.action(sp, st, 1, k, tactic=plan(wait=1.0))[0]
     assert up > back
+
+
+def test_the_site_plays_a_tactics_player(tmp_path, monkeypatch):
+    import json
+
+    from server import app, runs
+    from train import league
+
+    cfg = league.LeagueConfig(sport="tennis", name="t", pop=4, envs=8, rollout_len=8, updates=1, groups=2,
+                              points=1, max_steps=100, eval_envs=4, hof_size=2, tactics=True)
+    league.play_seasons(cfg, tmp_path / "t", 1, log=lambda *_: None)
+    monkeypatch.setattr(app, "RUNS", tmp_path)
+    monkeypatch.setattr(runs, "RUNS", tmp_path)
+    assert runs.is_tournament(tmp_path / "t")
+    pid = json.loads((tmp_path / "t" / "seasons" / "season_0001.json").read_text())["players"][0]["id"]
+    s = app.Session("tennis", [f"evo/t/1/{pid}", "scripted"])
+    events = []
+    for _ in range(40):
+        events += s.advance(60)[1]
+    assert sum(e["type"] == "hit" and e["player"] == 0 for e in events) > 3

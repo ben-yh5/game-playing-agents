@@ -48,7 +48,7 @@ from sim.sports import SPORTS
 from server import runs as runlib
 from server.names import roster
 from sim.team_sports import TEAM_SPORTS
-from train import evolve
+from train import evolve, league, tactics
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 POST_POINT = 1.6      # seconds to keep simulating after a point before the next serve
@@ -82,7 +82,7 @@ def parse_player(aid, sport):
     if len(parts) != 4 or parts[0] != "evo" or not runlib.NAME_RE.match(parts[1]):
         raise ValueError(f"unknown player {aid}")
     cfg = json.loads((RUNS / parts[1] / "config.json").read_text())
-    if cfg.get("engine") != "style":
+    if cfg.get("engine") not in ("style", "tactics"):
         raise ValueError(f"{parts[1]} is an old neural-network tournament; its players can't be watched any more")
     if cfg["sport"] != sport:
         raise ValueError(f"{aid} plays a different sport")
@@ -107,6 +107,11 @@ class SportSim:
         self.start = jax.jit(lambda st, server, side: env._update_pred(sp, env.start_point(sp, st, server, side)))
         self.scripted = [jax.jit(partial(scripted.action, sp, i=i)) for i in (0, 1)]
         self.styled = [jax.jit(lambda st, key, style, i=i: scripted.action(sp, st, i, key, style)) for i in (0, 1)]
+        if sp.name == "tennis":
+            self.plan = jax.jit(lambda st, params, i: league.policy(params, tactics.observe(sp, st)[i]), static_argnums=2)
+            self.hold = jax.jit(lambda st, plans: tactics.hold(st, plans, tactics.deciding(st)))
+            self.tactic = [jax.jit(lambda st, key, i=i: scripted.action(sp, st, i, key, tactic=st.tactic[i]))
+                           for i in (0, 1)]
         self.predict = jax.jit(partial(env.predict_landing, sp))
 
 
@@ -202,6 +207,8 @@ class Session:
             return ("scripted", None, traits.sample(self.rng, 1)[0].tolist())
         run, season, pid = parse_player(aid, self.sp.name)
         body = evolve.load_body(RUNS / run, season, pid)[0].tolist()
+        if json.loads((RUNS / run / "config.json").read_text())["engine"] == "tactics":
+            return ("tactics", league.load_player(RUNS / run, season, pid), body)
         return ("style", evolve.load_player(RUNS / run, season, pid)["s"], body)
 
     def _new_match(self):
@@ -222,12 +229,20 @@ class Session:
         self.key, k = jax.random.split(self.key)
         over = int(self.st.phase) == env.OVER
         acts = []
+        if not over and any(a[0] == "tactics" for a in self.agents):
+            plans = self.st.tactic
+            for i, (kind, params, _) in enumerate(self.agents):
+                if kind == "tactics":
+                    plans = plans.at[i].set(self.sim.plan(self.st, params, i))
+            self.st = self.sim.hold(self.st, plans)
         for i, (kind, style, _) in enumerate(self.agents):
             ki = jax.random.fold_in(k, i)
             if over:
                 a = jnp.zeros(env.ACT_DIM).at[3].set(-1.0)
             elif kind == "scripted":
                 a = self.sim.scripted[i](self.st, key=ki)
+            elif kind == "tactics":
+                a = self.sim.tactic[i](self.st, ki)
             else:
                 a = self.sim.styled[i](self.st, ki, style)
             acts.append(a)
