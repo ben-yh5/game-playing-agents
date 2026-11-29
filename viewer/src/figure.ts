@@ -441,6 +441,16 @@ export class Figure {
         dir: cur.dir.clone().lerp(this.lastDir, blend).normalize(),
       };
     }
+    if (swing && cue) {
+      // through contact the arm stays long and the hand sweeps round the shoulder (a straight line from
+      // contact to the follow-through would fold the elbow up against the chest)
+      const st = s / tempo;
+      const on = st < 0 ? clamp((st + 0.55) / 0.15, 0, 1) : clamp((0.7 - st) / 0.2, 0, 1);
+      const toH = cur.hand.clone().sub(shR);
+      // elbow at least ~95 degrees through the stroke, ~130 at contact
+      const minL = (this.UPPER + this.FORE) * ease(on) * (0.75 + 0.15 * Math.exp(-((st / 0.1) ** 2)));
+      if (toH.length() < minL) cur = { hand: shR.clone().addScaledVector(toH.normalize(), minL), dir: cur.dir };
+    }
     this.lastHand.copy(cur.hand).sub(chest);
     this.lastDir.copy(cur.dir);
     ik(shR, cur.hand, this.UPPER, this.FORE, elbowPole, joint, end);
@@ -780,7 +790,7 @@ function keyframes(sw: Swing, chest: THREE.Vector3, pelvis: THREE.Vector3, shR: 
       };
     case 'backhand':
       return {
-        back: { hand: at(chest, -0.15, -0.35, -0.12), dir: v(-0.6, -0.6, 0.35).normalize() },
+        back: { hand: at(chest, 0.18, -0.32, -0.3), dir: v(-0.6, -0.6, 0.35).normalize() },   // by the off hip, in front
         follow: { hand: at(shR, 0.15, 0.3, 0.2), dir: v(-0.1, 0.5, 0.8).normalize() },
       };
     case 'overhead':
