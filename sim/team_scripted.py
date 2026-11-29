@@ -25,6 +25,12 @@ ATTACK_Z = 3.15        # spike contact height: a downward hit over the net needs
 # made the offence clearly worse: spacers that stop short get the ball stolen more)
 DEADBAND = {"soccer": 0.25, "volleyball": 0.12, "basketball": 0.0}
 JOG = 0.6              # ... and jog at this share of top speed when the ball is far away
+RUSH_DEG = 8.0         # soccer: extra aim error (sd, degrees) of a touch with an opponent at 0.5 m
+TRAFFIC_DEG = 10.0      # ... and of a shot through a lane with no room at all
+LONG_DEG = 4.0         # ... and of a shot per 6 m beyond 8 m
+HEAVY_DEG = 8.0        # ... and of the longest dribbling touch
+CARRY_V = 0.85         # ... a dribbler's top speed, as a share of his top speed without the ball
+OFF_BALANCE = 0.35    # basketball: a defender who just reached moves at this share of top speed meanwhile
 
 # style dimensions by TeamSport.kind; each is a share in [0, 1] (see the *_action docstrings)
 STYLES = {
@@ -160,7 +166,7 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     hd = jnp.linalg.norm(ball[:2] - me)
     d_opp = jnp.linalg.norm(pos[opp] - ball[:2], axis=1)
     near_opp = pos[opp][jnp.argmin(d_opp)]
-    pressure = d_opp.min() < S("dribbling", 4.5, 3.0, 1.5)
+    pressure = d_opp.min() < S("dribbling", 4.5, 3.0, 1.5 if style is None else 1.0)
     opp_reach = jnp.where(keeper[opp], 1.0, 0.45)
 
     # shot: the most open aim point across the goal mouth
@@ -205,6 +211,19 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     # near our own goal, only ever play it upfield
     near_own = jnp.linalg.norm(ball[:2] - goal_us) < 4.0
     kdir = jnp.where(near_own & (_unit(kdir)[0] < 0.5), jnp.array([1.0, jnp.sign(ball[1] + 1e-3)]), kdir)
+    if style is not None:
+        # a touch with an opponent closing in is rushed (a dribbler loses control), and a shot through
+        # a narrow lane has to be bent round a body: both are struck less accurately
+        rush = jnp.clip((1.5 - d_opp.min()) / 1.0, 0.0, 1.0)
+        tight = jnp.clip((l0 + 0.2 - lane[bi]) / 0.4, 0.0, 1.0)
+        # ... and a shot from further out than 8 m is struck less cleanly the further it is; a longer
+        # dribbling touch is less controlled
+        heavy = jnp.maximum(S("dribbling", 1.2, 1.8, 2.6) - 1.2, 0.0) / 1.4
+        sig = jnp.deg2rad(RUSH_DEG * rush * ~do_pass + jnp.where(shoot, TRAFFIC_DEG * tight
+                                                      + LONG_DEG * jnp.maximum(d_shot - 8.0, 0.0) / 6.0,
+                                                      jnp.where(do_pass, 0.0, HEAVY_DEG * heavy)))
+        ang = sig * jax.random.normal(k3)
+        kdir = jnp.array([jnp.cos(ang) * kdir[0] - jnp.sin(ang) * kdir[1], jnp.sin(ang) * kdir[0] + jnp.cos(ang) * kdir[1]])
     kspeed = jnp.where(shoot, v_shot, jnp.where(chip, v_chip, jnp.where(do_pass, v_pass, v_drib)))
     kelev = jnp.where(shoot, jnp.clip(e_shot, 0.0, 30.0), jnp.where(chip, 35.0, 0.0))
     vmin, vmax_t, emin, emax = te.touch_range(sp, ball[2], st.p_z[pm] > 0.05)
@@ -222,10 +241,12 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
         sit_off = ~attack & (ball[0] > S("pressing", -4.0, sp.half, sp.half)) & (hd > 1.5)
         p_target = jnp.where(sit_off, ball[:2] + _unit(goal_us - ball[:2]) * 3.0, p_target)
     can_kick = (hd < sp.reach_r * 0.95 + 0.95 * ar[pm]) & (ball[2] < 1.7 + sp.reach_z * (hs[pm] - 1.0)) & ~held
-    tackle = (~attack & ~can_kick & (hd < sp.tackle_r * 0.9) & (ball[2] < 0.4) & (st.p_recover[pm] <= 0)
+    # styled defenders tackle a dribbler who has the ball close instead of poking at it (a lunge wins a
+    # shielded ball twice as often, and a miss leaves the tackler on the floor)
+    tackle = (~attack & (~can_kick if style is None else True) & (hd < sp.tackle_r * 0.9) & (ball[2] < 0.4) & (st.p_recover[pm] <= 0)
               & (jnp.linalg.norm(pos[carrier] - ball[:2]) < 1.0) & jax.random.bernoulli(k2, S("pressing", 0.1, 0.3, 0.6))
               & ~sit_off)
-    a_press = a_press.at[3].set(jnp.where(can_kick, 1.0, -1.0)).at[2].set(jnp.where(tackle, 1.0, -1.0))
+    a_press = a_press.at[3].set(jnp.where(can_kick & ~tackle, 1.0, -1.0)).at[2].set(jnp.where(tackle, 1.0, -1.0))
     a_press = jnp.where(tackle, a_press.at[4].set(_enc(8.0, vmin, te.TACKLE_VMAX)), a_press)
 
     # supporting: wide and ahead of the ball, or at the far post near goal
@@ -261,7 +282,9 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
         guard = guard.at[1].set(jnp.clip(guard[1], -(sp.goal_w / 2 + 0.2), sp.goal_w / 2 + 0.2))
         t_line = (ball[0] + sp.half) / jnp.maximum(-bvel[0], 1e-3)
         y_line = ball[1] + bvel[1] * t_line
-        threat = (bvel[0] < -3.0) & (jnp.abs(y_line) < sp.goal_w / 2 + 1.0) & (ball[0] < -sp.half + 12.0)
+        # styled keepers set themselves for a shot from anywhere in their half, so a long one is easier to save
+        threat = ((bvel[0] < -3.0) & (jnp.abs(y_line) < sp.goal_w / 2 + 1.0)
+                  & (ball[0] < (-sp.half + 12.0 if style is None else 0.0)))
         k_target = jnp.where(threat, jnp.array([-sp.half + 0.7, jnp.clip(y_line, -(sp.goal_w / 2 + 0.3),
                                                                           sp.goal_w / 2 + 0.3)]), guard)
         claim = in_box(p_int[km]) & (t_int[km] < t_opp + 0.2) & ~held
@@ -290,6 +313,8 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     if style is not None:
         # a low press jogs at the ball when it doesn't have it
         cap = jnp.where((j == pj) & ~attack, S("pressing", JOG, 1.0, 1.0), 1.0)
+        # running with the ball at your feet is slower than running without it
+        cap = jnp.where((j == pj) & attack & (hd < 1.5), CARRY_V, cap)
         des = des * jnp.minimum(1.0, cap / (jnp.linalg.norm(des, axis=1) + 1e-9))[:, None]
     acts = jnp.where((j == pj)[:, None], a_press[None], jnp.zeros(te.ACT_DIM).at[3].set(-1.0)[None])
     if sp.keeper:
@@ -784,6 +809,10 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key, style=None):
         b_spots = jnp.array([[-2.5, 0.0], [-1.0, 4.5], [-1.0, -4.5]])
         crash = jnp.where((rank < n_crash)[:, None], c_spots[rank], b_spots[jnp.clip(rank - n_crash, 0).astype(int)])
     box = basket + _unit(man - basket) * jnp.minimum(d_man * 0.6, 1.8)[:, None]
+    if style is not None:
+        # all three of theirs on the glass, nobody back: our furthest man leaks out to the top for the outlet
+        leak = (d_man < 3.5).all() & (j == jnp.argmax(d_bk))
+        box = jnp.where(leak[:, None], jnp.array([-3.2, 0.0])[None], box)
     targets = jnp.where(attack, jnp.where(rebounding, crash, off_t), jnp.where(rebounding, box, def_t))
     targets = jnp.where((chase_on & (j == chaser))[:, None], p_int[mine][chaser][None], targets)
     lim = jnp.array([sp.half - sp.p_r, sp.hw - sp.p_r])
@@ -791,6 +820,10 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     near_ball = jnp.linalg.norm(ball[:2] - me_pos, axis=1)
     active = (chase_on & (j == chaser)) | rebounding | ~attack        # defenders keep with their man
     des = _steer(sp, targets, me_pos, style, active, near_ball)
+    if style is not None:
+        # a defender who just reached (steal or block) is off balance for the attempt's cool-down
+        off_bal = ~attack & (st.p_recover[mine] > 0) & (pz[mine] <= 0.0)
+        des = des * jnp.where(off_bal, jnp.minimum(1.0, OFF_BALANCE / (jnp.linalg.norm(des, axis=1) + 1e-9)), 1.0)[:, None]
 
     # defenders reach for the ball now and then, and jump at a shooter's jump
     steal = (they_hold & (near_ball < sp.steal_r * 0.9 + 0.9 * ar[mine])
