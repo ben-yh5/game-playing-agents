@@ -31,7 +31,7 @@ import numpy as np
 from sim import env, scripted, team_env, team_scripted, traits as tr
 from sim.sports import SPORTS
 from sim.team_sports import TEAM_SPORTS
-from train import networks as nets
+from train import networks as nets, tactics as tac
 from train.ppo import env_step, reset_envs
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
@@ -160,7 +160,7 @@ def breed(rng: np.random.Generator, parents, rank_of, n: int, cfg: EvoConfig):
 # matches: batches of games, first to cfg.points (a basketball 2-pointer counts 2); side B may
 # be the scripted bot
 
-def _racket_parts(sp, n_envs, traits, actor=None, style=False):
+def _racket_parts(sp, n_envs, traits, actor=None, style=False, tactics=False):
     step_v = jax.vmap(partial(env_step, sp))
     obs_v = jax.vmap(partial(env.observe, sp, traits=traits))
     replace_serve = jax.vmap(lambda s: env.next_point(sp, s._replace(point_idx=s.point_idx - 1)))
@@ -173,14 +173,23 @@ def _racket_parts(sp, n_envs, traits, actor=None, style=False):
     bot = jax.vmap(lambda s, k: scripted.action(sp, s, 1, k))
     styled = [jax.vmap(lambda g, s, k, i=i: scripted.action(sp, s, i, k, g["s"])) for i in (0, 1)]
 
+    tobs_v = jax.vmap(partial(tac.observe, sp))
+    tplay_v = [jax.vmap(lambda s, k, b=b: tac.play(sp, s, k, bot=(False, b))) for b in (False, True)]
+
     def actions(pa, pb, st, key, vs_bot):
+        """Both players' env actions, and the state (tactics players' plans are kept in it)."""
+        if tactics:
+            obs, dec = tobs_v(st), jax.vmap(tac.deciding)(st)
+            p0 = act_v(pa, obs[:, 0])
+            st = jax.vmap(tac.hold)(st, jnp.stack([p0, p0 if vs_bot else act_v(pb, obs[:, 1])], 1), dec)
+            return tplay_v[vs_bot](st, jax.random.split(key, n_envs)), st
         if style:
             ka, kb = jax.random.split(key)
             a1 = bot(st, jax.random.split(kb, n_envs)) if vs_bot else styled[1](pb, st, jax.random.split(kb, n_envs))
-            return jnp.stack([styled[0](pa, st, jax.random.split(ka, n_envs)), a1], axis=1)
+            return jnp.stack([styled[0](pa, st, jax.random.split(ka, n_envs)), a1], axis=1), st
         obs = obs_v(st)
         a1 = bot(st, jax.random.split(key, n_envs)) if vs_bot else act_v(pb, obs[:, 1])
-        return jnp.stack([act_v(pa, obs[:, 0]), a1], axis=1)
+        return jnp.stack([act_v(pa, obs[:, 0]), a1], axis=1), st
 
     def step(st, a):
         st, _, info = step_v(st, a)
@@ -219,19 +228,19 @@ def _team_parts(sp, n_envs, traits, style=False):
         if style:
             ka, kb = jax.random.split(key)
             b = bot(st, jax.random.split(kb, n_envs)) if vs_bot else styled[1](pb, st, jax.random.split(kb, n_envs))
-            return jnp.concatenate([styled[0](pa, st, jax.random.split(ka, n_envs)), b], axis=1)
+            return jnp.concatenate([styled[0](pa, st, jax.random.split(ka, n_envs)), b], axis=1), st
         obs = obs_v(st)
         b = bot(st, jax.random.split(key, n_envs)) if vs_bot else side(pb, obs[:, N:])
-        return jnp.concatenate([side(pa, obs[:, :N]), b], axis=1)
+        return jnp.concatenate([side(pa, obs[:, :N]), b], axis=1), st
 
     return reset, actions, step_v, -1           # a "draw" (half/full time) is winner 2, not a reason
 
 
-def make_runner(sport: str, n_envs: int, cfg: EvoConfig, vs_bot=False, actor=None):
+def make_runner(sport: str, n_envs: int, cfg: EvoConfig, vs_bot=False, actor=None, tactics=False):
     team = sport in TEAM_SPORTS
     sp = TEAM_SPORTS[sport] if team else SPORTS[sport]
     style = cfg.engine == "style"
-    parts = (lambda *a: _team_parts(*a, style=style)) if team else (lambda *a: _racket_parts(*a, actor=actor, style=style))
+    parts = (lambda *a: _team_parts(*a, style=style)) if team else (lambda *a: _racket_parts(*a, actor=actor, style=style, tactics=tactics))
     reset, actions, step, _ = parts(sp, n_envs, cfg.traits)
     n_reasons = len(team_env.REASONS if team else env.REASONS)
     chunk = 50
@@ -247,7 +256,8 @@ def make_runner(sport: str, n_envs: int, cfg: EvoConfig, vs_bot=False, actor=Non
         def body(c, _):
             st, score, stats, key = c
             key, kb = jax.random.split(key)
-            st, end, winner, reason, hits, value = step(st, actions(pa, pb, st, kb, vs_bot))
+            a, st = actions(pa, pb, st, kb, vs_bot)
+            st, end, winner, reason, hits, value = step(st, a)
             live = score.max(1) < cfg.points
             won = (winner == 0) & live
             lost = (winner == 1) & live

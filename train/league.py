@@ -12,7 +12,11 @@ Everything is saved in the same season format as `train.evolve`, so the Train an
 pages show it unchanged (config kind "evolution", engine "rl"). Tournaments are open-ended:
 run more seasons whenever you like.
 
+With --tactics (tennis) players are tactics players (train.tactics): the network only plans
+each shot and the hand-written body plays it.
+
 Run:  uv run python -m train.league --name bad-league-1 --sport badminton --init runs/rl/bc-badminton.npz --seasons 50
+      uv run python -m train.league --name tennis-rl-1 --sport tennis --tactics true --seasons 50
 """
 import argparse
 import json
@@ -28,7 +32,7 @@ import numpy as np
 
 from sim import env, scripted, traits as tr
 from sim.sports import SPORTS
-from train import evolve, networks as nets
+from train import evolve, networks as nets, tactics as tac
 from train.ppo import Config as PPOConfig, adam_init, make_rollout, make_update, reset_envs, stack_trees, summarize
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
@@ -56,9 +60,10 @@ class LeagueConfig:
     points: int = 11               # tournament matches: first to this many points
     max_steps: int = 4000
     eval_envs: int = 64
+    tactics: bool = False          # tactics players: the network plans shots, the scripted body plays
 
 
-FIXED = ("sport", "name", "seed", "init")
+FIXED = ("sport", "name", "seed", "init", "tactics")
 
 
 def ppo_cfg(cfg: LeagueConfig):
@@ -103,7 +108,11 @@ class League:
             return
         rng = np.random.default_rng(cfg.seed)
         P = cfg.pop
-        base = nets.load(cfg.init)[0] if cfg.init else nets.init_params(jax.random.PRNGKey(cfg.seed), env.OBS_DIM_TRAITS)
+        if cfg.tactics:
+            base = nets.init_params(jax.random.PRNGKey(cfg.seed), tac.OBS_DIM, env.TACTIC_DIM)
+        else:
+            base = nets.load(cfg.init)[0] if cfg.init else nets.init_params(jax.random.PRNGKey(cfg.seed),
+                                                                            env.OBS_DIM_TRAITS)
         self.params = stack_trees([base] * P)
         self.opt = stack_trees([adam_init(base)] * P)
         self.lr = np.full(P, cfg.lr, np.float32)
@@ -141,7 +150,8 @@ def play_seasons(cfg: LeagueConfig, run_dir: Path, seasons: int, log=print):
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "seasons").mkdir(exist_ok=True)
     # shown by the site like an evolution tournament
-    (run_dir / "config.json").write_text(json.dumps({**asdict(cfg), "kind": "evolution", "engine": "rl",
+    (run_dir / "config.json").write_text(json.dumps({**asdict(cfg), "kind": "evolution",
+                                                     "engine": "tactics" if cfg.tactics else "rl",
                                                      "traits": True, "hidden": nets.HIDDEN[0]}, indent=2))
     L = League(cfg, run_dir)
     with open(run_dir / "segments.jsonl", "a") as f:
@@ -149,14 +159,15 @@ def play_seasons(cfg: LeagueConfig, run_dir: Path, seasons: int, log=print):
                             "started": time.strftime("%Y-%m-%d %H:%M")}) + "\n")
     P, E, G = cfg.pop, cfg.envs, cfg.groups
     pc = ppo_cfg(cfg)
-    rollout = jax.jit(jax.vmap(make_rollout(sp, pc, jnp.zeros(0)), in_axes=(0, 0, 0, 0, None)))
+    rollout = jax.jit(jax.vmap(tac.make_rollout(sp, pc) if cfg.tactics else make_rollout(sp, pc, jnp.zeros(0)),
+                               in_axes=(0, 0, 0, 0, None)))
     update = jax.jit(jax.vmap(make_update(pc), in_axes=(0, 0, 0, 0, 0, None, 0)))
     set_bodies = jax.jit(jax.vmap(lambda st, b: st._replace(body=b)))
     ev = evolve.EvoConfig(sport=cfg.sport, points=cfg.points, max_steps=cfg.max_steps, traits=True)
     n_pairs = P * (P - 1) // 2
-    match = evolve.make_runner(cfg.sport, n_pairs, ev, actor=policy)
-    vs_bot = evolve.make_runner(cfg.sport, cfg.eval_envs, ev, vs_bot=True, actor=policy)
-    vs_one = evolve.make_runner(cfg.sport, cfg.eval_envs, ev, actor=policy)
+    match = evolve.make_runner(cfg.sport, n_pairs, ev, actor=policy, tactics=cfg.tactics)
+    vs_bot = evolve.make_runner(cfg.sport, cfg.eval_envs, ev, vs_bot=True, actor=policy, tactics=cfg.tactics)
+    vs_one = evolve.make_runner(cfg.sport, cfg.eval_envs, ev, actor=policy, tactics=cfg.tactics)
     wall0 = json.loads(evolve.season_path(run_dir, L.season, "json").read_text())["wall"] if L.season else 0.0
     t0 = time.time()
 
@@ -333,7 +344,8 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--seasons", type=int, required=True)
     for f in fields(LeagueConfig):
-        p.add_argument(f"--{f.name.replace('_', '-')}", type=type(f.default), default=None)
+        kind = (lambda x: x.lower() in ("1", "true", "yes")) if isinstance(f.default, bool) else type(f.default)
+        p.add_argument(f"--{f.name.replace('_', '-')}", type=kind, default=None)
     a = vars(p.parse_args())
     seasons = a.pop("seasons")
     overrides = {k: v for k, v in a.items() if v is not None}

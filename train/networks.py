@@ -48,12 +48,12 @@ def meta_sports(meta):
     return meta.get("sports", [meta["sport"]])
 
 
-def init_params(key, in_dim=OBS_DIM):
+def init_params(key, in_dim=OBS_DIM, act_dim=ACT_DIM):
     k1, k2 = jax.random.split(key)
     return {
-        "pi": _init_mlp(k1, (in_dim, *HIDDEN, ACT_DIM), 0.01),
+        "pi": _init_mlp(k1, (in_dim, *HIDDEN, act_dim), 0.01),
         "v": _init_mlp(k2, (in_dim, *HIDDEN, 1), 1.0),
-        "log_std": jnp.full(ACT_DIM, -0.5),
+        "log_std": jnp.full(act_dim, -0.5),
     }
 
 

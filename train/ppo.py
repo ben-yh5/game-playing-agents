@@ -173,7 +173,9 @@ def make_update(cfg: Config):
         logp = nets.log_prob(params, mb["obs"], mb["act"])
         ratio = jnp.exp(logp - mb["logp"])
         adv = mb["adv"]
-        pg = -jnp.mean(jnp.minimum(ratio * adv, jnp.clip(ratio, 1 - cfg.clip, 1 + cfg.clip) * adv)) * mb["pg_scale"]
+        w = mb["mask"]       # steps where the action counted (tactics players: their decisions)
+        pg = -jnp.sum(w * jnp.minimum(ratio * adv, jnp.clip(ratio, 1 - cfg.clip, 1 + cfg.clip) * adv)) \
+            / jnp.maximum(w.sum(), 1.0) * mb["pg_scale"]
         vf = 0.5 * jnp.mean((nets.value(params, mb["obs"]) - mb["ret"]) ** 2)
         ent = nets.entropy(params)
         return pg + cfg.vf_coef * vf - cfg.ent_coef * ent, (pg, vf, ent)
@@ -185,6 +187,7 @@ def make_update(cfg: Config):
         flat = {k: traj[k].reshape(-1, *traj[k].shape[2:]) for k in ("obs", "act", "logp")}
         flat["adv"] = adv.reshape(-1)
         flat["ret"] = ret.reshape(-1)
+        flat["mask"] = traj["mask"].reshape(-1) if "mask" in traj else jnp.ones_like(flat["adv"])
         n = flat["adv"].shape[0]
         mb_size = n // cfg.minibatches
 
@@ -196,7 +199,10 @@ def make_update(cfg: Config):
                 params, opt = c
                 mb = {kk: v[idx] for kk, v in flat.items()}
                 mb["pg_scale"] = pg_scale
-                mb["adv"] = (mb["adv"] - mb["adv"].mean()) / (mb["adv"].std() + 1e-8)
+                w = mb["mask"]
+                mean = (w * mb["adv"]).sum() / jnp.maximum(w.sum(), 1.0)
+                std = jnp.sqrt((w * (mb["adv"] - mean) ** 2).sum() / jnp.maximum(w.sum(), 1.0))
+                mb["adv"] = (mb["adv"] - mean) / (std + 1e-8)
                 (_, aux), grads = jax.value_and_grad(loss_fn, has_aux=True)(params, mb)
                 params, opt, gn = adam_step(params, grads, opt, lr, cfg.max_grad_norm)
                 return (params, opt), (*aux, gn)
