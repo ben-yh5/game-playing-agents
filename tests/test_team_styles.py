@@ -72,7 +72,7 @@ def test_random_styles_run_under_jit_vmap(sport):
 
 def test_long_range_soccer_teams_shoot_from_further_out():
     n = 16
-    ev, before, _ = styled_games(S3, lo_hi(S3, "shooting_range", n), 60.0)
+    ev, before, _ = styled_games(S3, lo_hi(S3, "shooting_range", n), 120.0)
     N = S3.n
     shot = ev.touch[..., :N].any(-1) & ~ev.touch[..., N:].any(-1) & (ev.launch_speed > 21.0)
     d = np.linalg.norm(before.ball_pos[..., :2] - np.array([S3.half, 0.0]), axis=-1)
@@ -154,3 +154,32 @@ def test_a_driver_gets_round_his_defender_and_the_others_keep_moving():
     drive = (after.holder >= 0) & ~after.bb_hold & (np.linalg.norm(hp - np.array([B.basket_x, 0.0]), axis=-1) < 5.0)
     moving = (np.where(mates, spd, 0.0).max(-1) > 1.0)[drive]
     assert drive.sum() > 50 and moving.mean() > 0.5
+
+
+def test_long_soccer_shots_score_less_often_than_short_ones():
+    n = 24
+    ev, before, after = styled_games(S3, lo_hi(S3, "shooting_range", n)[n:], 60.0)
+    N = S3.n
+    shot = ev.touch[..., :N].any(-1) & ~ev.touch[..., N:].any(-1) & (ev.launch_speed > 21.0)
+    d = np.linalg.norm(before.ball_pos[..., :2] - np.array([S3.half, 0.0]), axis=-1)
+    goal = ev.goal & (after.winner == 0)
+    w = int(2.5 / te.DECISION_DT)
+    scored = np.zeros_like(shot)
+    for t, e in zip(*np.nonzero(shot)):
+        scored[t, e] = goal[t:t + w, e].any()
+    short, long = shot & (d < 8.0), shot & (d > 11.0)
+    assert short.sum() >= 15 and long.sum() >= 20
+    assert scored[long].mean() < 0.1 and scored[short].mean() > scored[long].mean() + 0.15
+
+
+def test_tight_on_ball_defence_gets_beaten_off_the_dribble_more():
+    n = 24
+    _, before, _ = styled_games(B, lo_hi(B, "def_pressure", n), 60.0)
+    h = np.clip(before.holder, 0, None)
+    basket = np.array([B.basket_x, 0.0])
+    at = lambda i: np.take_along_axis(before.p_pos, i[..., None, None], 2)[..., 0, :]
+    d, d_guard = np.linalg.norm(at(h) - basket, axis=-1), np.linalg.norm(at(np.clip(h - B.n, 0, None)) - basket, axis=-1)
+    theirs = before.holder >= B.n                    # team 0's player k guards team 1's player k
+    beaten = theirs & (d < 3.5) & (d_guard > d + 0.3)
+    share = lambda sl: beaten[:, sl].sum() / theirs[:, sl].sum()
+    assert share(slice(n, None)) > share(slice(0, n)) + 0.03
