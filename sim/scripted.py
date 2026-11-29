@@ -228,7 +228,11 @@ def action(sp: Sport, st: env.State, i: int, key, style=None):
         a5 = _solve_elevation(sp, contact * jnp.array([m, m, 1.0]), a, m, tx, serving, clearance,
                               smash & ~serving)
 
-    jump = (ball[2] > centre[2] + radius - 0.3) & incoming & (jnp.abs(ball[0] - me[0]) < 1.5)
+    # jump only for a ball that is nearly over us and just above our reach, not whenever a high ball is
+    # on its way (that hopped up and down under every clear)
+    top = centre[2] + radius
+    jump = (incoming & (ball[2] > top - 0.05) & (ball[2] < top + 0.6)
+            & (jnp.linalg.norm(ball[:2] - centre[:2]) < 0.9 * radius))
     return a.at[0].set(des[0]).at[1].set(des[1]).at[2].set(jnp.where(jump, 1.0, -1.0)) \
             .at[3].set(jnp.where(in_reach, 1.0, -1.0)).at[5].set(a5)
 
