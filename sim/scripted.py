@@ -12,7 +12,7 @@ yardstick in tournaments). Styles are what style tournaments evolve.
 Tennis players can instead be given a tactic (an RL player's plan, numbers in [-1, 1]); it
 replaces the shot choice and the waiting spot, and the body still moves and swings as above.
   depth   where the shot lands: short (-1, a drop), mid-court (0) or at the baseline (1)
-  side    across the court, left sideline (-1) to right sideline (1); for a serve, the T to wide
+  side    across the court, left sideline (-1) to right sideline (1); for a serve, toward the T or wide
   pace    soft (-1) to flat out (1)
   height  how high it clears the net: skimming the tape (-1) to a high loopy ball (1)
   wait    where it waits: well behind the baseline (-1) to inside the service line (1)
@@ -221,8 +221,9 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         srv_tx = 2.6 if sp.floor_stops else 5.0 if pickle else 5.4
         srv_speed = -0.5 if sp.floor_stops else 0.65 if pickle else -0.3
         if tactic is not None:
-            srv_ty = st.side * _lv(sid, 0.3, 2.0, 3.8)
-            srv_speed = _lv(pac, -0.6, -0.3, 0.3)
+            # handed returners miss serves much wider than the bot's own (2 m), so a plan goes at most 2.2 m wide
+            srv_ty = st.side * _lv(sid, 0.8, 2.0, 2.2)
+            srv_speed = _lv(pac, -0.6, -0.3, 0.05)
         tx = jnp.where(serving, srv_tx, tx)
         ty = jnp.where(serving, srv_ty, ty)
         # pickleball serve ~40 mph (18 m/s): 8 + 12 * (a + 1) / 2

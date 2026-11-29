@@ -91,3 +91,32 @@ def test_the_site_plays_a_tactics_player(tmp_path, monkeypatch):
     for _ in range(40):
         events += s.advance(60)[1]
     assert sum(e["type"] == "hit" and e["player"] == 0 for e in events) > 3
+
+
+def test_no_planned_serve_is_unreturnable():
+    """The first RL tennis run learned fast serves out near the box's sideline that handed returners
+    almost never got back (one-shot points); planned serves now stay returnable most of the time."""
+    from train.ppo import reset_envs
+    n = 256
+
+    def returned(p):
+        @jax.jit
+        @jax.vmap
+        def step(st, key):
+            k0, k1 = jax.random.split(key)
+            st = tactics.hold(st, jnp.stack([p, p]), tactics.deciding(st))
+            a = jnp.stack([scripted.action(sp, st, 0, k0, tactic=st.tactic[0]), scripted.action(sp, st, 1, k1)])
+            return env.step(sp, st, a)[:2]
+
+        st = reset_envs(sp, jax.random.PRNGKey(0), n, tr.sample(np.random.default_rng(0), 2 * n).reshape(n, 2, -1))
+        st = jax.vmap(lambda s: env.next_point(sp, s._replace(point_idx=jnp.int32(-1))))(st)    # player 0 serves
+        back, done = np.zeros(n, bool), np.zeros(n, bool)
+        for k in range(120):
+            st, ev = step(st, jax.random.split(jax.random.PRNGKey(k), n))
+            hit, end = np.asarray(ev.hit[:, 1]), np.asarray(ev.point_end)
+            back |= ~done & hit
+            done |= hit | end
+        return back[done].mean()
+
+    assert returned(plan(side=1.0, pace=1.0)) > 0.55
+    assert returned(plan()) > 0.9
