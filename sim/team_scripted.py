@@ -715,7 +715,16 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key, style=None):
                     jnp.array([sp.basket_x - 1.2, jnp.sign(me[1] + 1e-3) * 0.8]))
     goal = jnp.where(clearing, out, lay)
     d_dir = _unit(_unit(goal - me) + 0.9 * away)
-    stay = clearing & ~te.inside_arc(sp, me)       # cleared on the next substep
+    if style is not None:
+        # a defender square in the way: go round him (to the side he isn't on, else the strong hand),
+        # rather than push him back in a straight line
+        g = _unit(goal - me)
+        rel = near - me
+        lat = g[0] * rel[1] - g[1] * rel[0]                  # > 0: he is on the left of the line
+        side = jnp.where(jnp.abs(lat) > 0.05, -jnp.sign(lat), jnp.where(st.body[hc, 2] < 0, 1.0, -1.0))
+        in_way = (jnp.dot(rel, g) > 0) * jnp.clip((1.6 - d_def.min()) / 1.0, 0.0, 1.0)
+        d_dir = _unit(d_dir + 1.2 * in_way * side * jnp.array([-g[1], g[0]]))
+    stay =clearing & ~te.inside_arc(sp, me)       # cleared on the next substep
     a_drive = jnp.zeros(te.ACT_DIM).at[0].set(d_dir[0]).at[1].set(d_dir[1]).at[3].set(-0.25).at[2].set(-1.0)
     a_drive = jnp.where(stay, a_drive.at[0].set(0.0).at[1].set(0.0), a_drive)
     a_hand = jnp.where(shoot, a_shot, jnp.where(do_pass, a_pass, a_drive))
@@ -735,6 +744,13 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     c = jnp.argmin(cost)
     off_t = jnp.where((j == o1)[:, None], _SPOTS[a_i[c]][None], _SPOTS[b_i[c]][None])
     off_t = jnp.where((j == lead)[:, None], me_pos, off_t)
+    if style is not None:
+        # a teammate driving: the one further from him cuts along the baseline to the far side of
+        # the basket (a dump-off target); the other keeps the spacing
+        driving = we_hold & ~st.bb_hold & ~clearing & (d_rim < 6.0)
+        far_m = jnp.where(jnp.linalg.norm(me_pos[o1] - me) > jnp.linalg.norm(me_pos[o2] - me), o1, o2)
+        cut = jnp.array([sp.basket_x - 0.7, -jnp.where(me[1] >= 0, 1.0, -1.0) * 2.3])
+        off_t = jnp.where((driving & (j == far_m))[:, None], cut[None], off_t)
 
     # --- defence: man-to-man, help on a drive
     man = pos[opp]

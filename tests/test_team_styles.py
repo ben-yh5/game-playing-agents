@@ -124,3 +124,33 @@ def test_a_tiring_player_slows_after_a_long_sprint_and_a_tireless_one_does_not(s
     assert speeds[-1, 0] < 0.8 * sp.p_vmax, "tired after 25 s flat out"
     np.testing.assert_allclose(speeds[30:, 1], sp.p_vmax, rtol=1e-4)
     assert 0.5 < float(st.p_tired[0]) <= 1.0
+
+
+def test_a_driver_gets_round_his_defender_and_the_others_keep_moving():
+    # a check ball at the top, the defender square in front: the handler used to push him in a straight
+    # line all the way to the basket while the other four stood still
+    n = 16
+    _, _, after = styled_games(B, np.full((n, len(ts.STYLES["basketball"])), 0.5, np.float32), 6.0)
+    pos, spd = after.p_pos, np.linalg.norm(after.p_vel, axis=-1)          # (T, E, 6, 2), (T, E, 6)
+    h = np.clip(after.holder, 0, None)
+    T, E = h.shape
+    hp = np.take_along_axis(pos, h[..., None, None], 2)[..., 0, :]
+    d = np.linalg.norm(pos - hp[:, :, None], axis=-1)
+    d[np.arange(T)[:, None], np.arange(E)[None], h] = 9.0
+    near = d.argmin(-1)
+    sv = lambda i: np.take_along_axis(spd, i[..., None], 2)[..., 0]
+    others = spd.copy()
+    others[np.arange(T)[:, None], np.arange(E)[None], h] = 0.0
+    others[np.arange(T)[:, None], np.arange(E)[None], near] = 0.0
+    glued = (after.holder >= 0) & (d.min(-1) < 0.75) & (sv(h) > 1.5) & (sv(near) > 1.5) & (others.max(-1) < 0.4)
+    run = np.zeros(E, int)
+    longest = np.zeros(E, int)
+    for t in range(T):
+        run = np.where(glued[t], run + 1, 0)
+        longest = np.maximum(longest, run)
+    assert longest.max() < int(1.0 / te.DECISION_DT), "no handler and defender glued together for a second"
+    # on a drive the handler's teammates move too (a cut, a drift), not just stand on their spots
+    mates = (np.arange(6)[None, None] // B.n == (h // B.n)[..., None]) & (np.arange(6)[None, None] != h[..., None])
+    drive = (after.holder >= 0) & ~after.bb_hold & (np.linalg.norm(hp - np.array([B.basket_x, 0.0]), axis=-1) < 5.0)
+    moving = (np.where(mates, spd, 0.0).max(-1) > 1.0)[drive]
+    assert drive.sum() > 50 and moving.mean() > 0.5
