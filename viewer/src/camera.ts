@@ -1,26 +1,20 @@
 // Spectator camera, Google Earth style: drag to pan the ground, right-drag (or
 // ctrl/shift-drag) to orbit and tilt, scroll to zoom toward the cursor, double-click
-// to fly to a spot. Presets fly the camera somewhere and hand control back; the
-// "behind" and "follow" presets keep tracking their subject while you orbit and zoom.
+// to fly to a spot. Slow orbit circles the court until you touch the camera.
 // Player POV puts the camera in a player's eyes, with a little drag-to-look; in team
-// sports pressing 7 or 8 again moves to the next player of that team.
+// sports pressing 3 or 4 again moves to the next player of that team.
 import * as THREE from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import type { Figure } from './figure';
 import type { HallDims } from './hall';
 import type { SportConsts } from './types';
 
-export type Mode = 'free' | 'broadcast' | 'umpire' | 'behind0' | 'behind1' | 'follow' | 'orbit' | 'pov0' | 'pov1';
+export type Mode = 'free' | 'orbit' | 'pov0' | 'pov1';
 export const MODES: { mode: Mode; key: string; label: string }[] = [
-  { mode: 'broadcast', key: '1', label: 'Broadcast' },
-  { mode: 'umpire', key: '2', label: 'Umpire' },
-  { mode: 'behind0', key: '3', label: 'Behind Red (tracks)' },
-  { mode: 'behind1', key: '4', label: 'Behind Blue (tracks)' },
-  { mode: 'follow', key: '5', label: 'Follow ball (tracks)' },
-  { mode: 'orbit', key: '6', label: 'Slow orbit' },
-  { mode: 'pov0', key: '7', label: "Red's eyes" },
-  { mode: 'pov1', key: '8', label: "Blue's eyes" },
-  { mode: 'free', key: '0', label: 'Free' },
+  { mode: 'free', key: '1', label: 'Free' },
+  { mode: 'orbit', key: '2', label: 'Slow orbit' },
+  { mode: 'pov0', key: '3', label: "Red's eyes" },
+  { mode: 'pov1', key: '4', label: "Blue's eyes" },
 ];
 
 export interface CamContext {
@@ -37,16 +31,14 @@ const FOV = 42;
 const POV_FOV = 72;
 const ease = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2);
 const isPov = (m: Mode) => m === 'pov0' || m === 'pov1';
-const tracks = (m: Mode) => m === 'behind0' || m === 'behind1' || m === 'follow';
 
 export class Rig {
-  mode: Mode = 'broadcast';
+  mode: Mode = 'free';
   controls: MapControls;
   onModeChange: (m: Mode) => void = () => {};
   private keys = new Set<string>();
   private tween: { pos: THREE.Vector3; target: THREE.Vector3; t: number } | null = null;
-  private subject = new THREE.Vector3();
-  private hasSubject = false;
+  private reframe = false;                           // free: fly to the opening view first
   private ground = new THREE.Plane(UP, 0);
   private pending: THREE.Vector3 | null = null;     // double-click destination
   // first person
@@ -75,7 +67,7 @@ export class Rig {
     c.maxDistance = 160;
     c.rotateSpeed = 0.7;
     c.zoomSpeed = 1.3;
-    c.autoRotateSpeed = 0.5;
+    c.autoRotateSpeed = 1.5;           // a lap in 40 s
     this.controls = c;
 
     const typing = () => {
@@ -90,7 +82,7 @@ export class Rig {
       const k = e.key.toLowerCase();
       if ('wasdqe'.includes(k) && k.length === 1) {
         if (isPov(this.mode)) return;
-        if ('wasd'.includes(k) && tracks(this.mode)) this.setMode('free');
+        if (this.mode === 'orbit') this.setMode('free');
         this.keys.add(k);
       }
       if (k === 'shift') this.keys.add('shift');
@@ -98,13 +90,11 @@ export class Rig {
     window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
     window.addEventListener('blur', () => this.keys.clear());
 
-    // any direct manipulation cancels a fly-to; panning also stops tracking
-    dom.addEventListener('pointerdown', (e) => {
+    // any direct manipulation cancels a fly-to and stops the orbit
+    dom.addEventListener('pointerdown', () => {
       if (isPov(this.mode)) return;
       this.tween = null;
       this.pending = null;
-      const panning = e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey;
-      if (panning && tracks(this.mode)) this.setMode('free');
       if (this.mode === 'orbit') this.setMode('free');
     });
     dom.addEventListener('wheel', () => {
@@ -196,12 +186,13 @@ export class Rig {
     this.cam.position.copy(c.target).add(new THREE.Vector3().setFromSpherical(sph));
   }
 
-  setMode(m: Mode) {
+  /** reframe: free flies to the opening view (on load and for a new court) instead of staying put */
+  setMode(m: Mode, reframe = false) {
     const wasPov = isPov(this.mode);
     this.mode = m;
+    this.reframe = reframe;
     this.controls.enabled = !isPov(m);
     this.controls.autoRotate = m === 'orbit';
-    this.hasSubject = false;
     this.pending = null;
     if (isPov(m)) {
       this.povReady = false;
@@ -217,12 +208,12 @@ export class Rig {
         this.cam.near = 0.1;
         this.cam.updateProjectionMatrix();
       }
-      this.tween = m === 'free' ? null : { pos: this.cam.position.clone(), target: this.controls.target.clone(), t: 0 };
+      this.tween = m === 'free' && !reframe ? null : { pos: this.cam.position.clone(), target: this.controls.target.clone(), t: 0 };
     }
     this.onModeChange(m);
   }
 
-  /** where a preset wants the camera, given the current subject */
+  /** where a view flies the camera */
   private goal(ctx: CamContext): { pos: THREE.Vector3; target: THREE.Vector3 } | null {
     const s = ctx.sport;
     const tennis = s.name === 'tennis';
@@ -230,7 +221,8 @@ export class Rig {
     const soccer = s.kind === 'soccer';
     const scale = tennis ? 1.7 : tt ? 0.45 : soccer ? s.half / 8 : 1;
     switch (this.mode) {
-      case 'broadcast':
+      case 'free':
+        if (!this.reframe) return null;
         // soccer from the side, high on the halfway line; volleyball from behind Red's end
         if (soccer) return { pos: new THREE.Vector3(0, s.half * 1.15, s.hw + s.half * 1.45), target: new THREE.Vector3(0, 0, 0) };
         if (s.kind === 'volleyball') return { pos: new THREE.Vector3(-(s.half + 9), 10, 0), target: new THREE.Vector3(0, 0.5, 0) };
@@ -240,24 +232,6 @@ export class Rig {
         return {
           pos: new THREE.Vector3(-(s.half + (tennis ? 15 : 8.5)), tennis ? 14 : 8, 0),
           target: new THREE.Vector3(tennis ? -4.5 : -1.8, 0, 0),
-        };
-      case 'umpire':
-        if (s.kind === 'basketball') return { pos: ctx.dims.umpire.clone(), target: new THREE.Vector3(s.basket_x! - 1.5, 1.5, 0) };
-        return { pos: ctx.dims.umpire.clone(), target: new THREE.Vector3(0, tt ? s.table_z : s.kind === 'volleyball' ? 1.2 : 0.6, 0) };
-      case 'behind0':
-      case 'behind1': {
-        // behind a team, facing the end it attacks (in basketball both attack the one basket)
-        const sg = this.mode === 'behind0' || s.kind === 'basketball' ? 1 : -1;
-        const p = this.subject;
-        return {
-          pos: new THREE.Vector3(p.x - sg * 3.4 * scale, (tt ? 2.0 : 2.5) * (tennis ? 1.1 : 1), p.z),
-          target: new THREE.Vector3(p.x + sg * 2.5 * scale, tt ? s.table_z : 1.0, p.z * 0.5),
-        };
-      }
-      case 'follow':
-        return {
-          pos: this.subject.clone().add(new THREE.Vector3(0, 1.6 * scale, 5.5 * scale)),
-          target: this.subject.clone(),
         };
       case 'orbit':
         return {
@@ -278,26 +252,6 @@ export class Rig {
     if (isPov(this.mode)) return this.updatePov(dt, ctx);
 
     const c = this.controls;
-    // tracked subject (smoothed so the camera doesn't jerk on every hit)
-    if (tracks(this.mode)) {
-      // a team is tracked by its centroid
-      const t = this.mode === 'behind0' ? 0 : 1;
-      const team = ctx.players.slice(t * this.perTeam, (t + 1) * this.perTeam);
-      const raw = this.mode === 'follow' ? ctx.ball
-        : team.reduce((a, p) => a.add(p), new THREE.Vector3()).multiplyScalar(1 / team.length);
-      const want = raw.clone();
-      if (this.mode !== 'follow') want.setY(0);
-      if (!this.hasSubject) {
-        this.subject.copy(want);
-        this.hasSubject = true;
-      }
-      const prev = this.subject.clone();
-      this.subject.lerp(want, 1 - Math.exp(-dt * (this.mode === 'follow' ? 4 : 6)));
-      const d = this.subject.clone().sub(prev);
-      this.cam.position.add(d);
-      c.target.add(d);
-    }
-
     if (this.tween) {
       const g = this.goal(ctx)!;
       this.tween.t += dt / 1.1;

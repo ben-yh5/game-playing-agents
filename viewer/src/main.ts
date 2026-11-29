@@ -87,7 +87,7 @@ function build(s: SportConsts) {
   rig.perTeam = perTeam;
   fillViews();
   builtSport = s.name;
-  if (rig.mode !== 'free') rig.setMode(rig.mode);    // reframe the preset for the new court
+  if (!rig.mode.startsWith('pov')) rig.setMode(rig.mode, true);    // reframe for the new court
 }
 
 function resize() {
@@ -319,7 +319,7 @@ function setPlaying(p: boolean) {
 }
 playBtn.onclick = () => setPlaying(!pb.playing);
 
-const SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4];
+const SPEEDS = [0.1, 0.5, 1, 2, 8];
 const speedBtns = SPEEDS.map((s) => {
   const b = document.createElement('button');
   b.textContent = s === 0.1 ? 'slo-mo' : `${s}×`;
@@ -330,22 +330,22 @@ const speedBtns = SPEEDS.map((s) => {
   $('speeds').appendChild(b);
   return b;
 });
-speedBtns[3].classList.add('on');
+speedBtns[SPEEDS.indexOf(1)].classList.add('on');
 
 // View menu: the camera views, then every player's eyes (one entry per player)
 const viewSel = $<HTMLSelectElement>('view');
 function povLabel(t: number, j: number) {
   const who = matchNames[t]?.split(' · ')[0];
-  if (perTeam === 1) return `${PLAYER_NAMES[t]}${who ? ` (${who})` : ''}`;
+  if (perTeam === 1) return who ?? PLAYER_NAMES[t];
   const keeper = sports[sport]?.keeper && j === 0;
   const name = personName(t, j);
   return `${PLAYER_NAMES[t]} ${name ?? (keeper ? 'keeper' : `player ${j + 1}`)}${name && keeper ? ' (keeper)' : ''}`;
 }
 function fillViews() {
   const cams = MODES.filter((m) => !m.mode.startsWith('pov'))
-    .map((m) => `<option value="${m.mode}">${m.label}  (${m.key})</option>`).join('');
+    .map((m) => `<option value="${m.mode}">${m.label}</option>`).join('');
   const eyes = [0, 1].flatMap((t) => Array.from({ length: perTeam }, (_, j) =>
-    `<option value="pov:${t}:${j}">${povLabel(t, j)}${j === 0 ? `  (${7 + t})` : ''}</option>`)).join('');
+    `<option value="pov:${t}:${j}">${povLabel(t, j)}</option>`)).join('');
   viewSel.innerHTML = `${cams}<optgroup label="Player's eyes">${eyes}</optgroup>`;
   syncView();
 }
@@ -396,7 +396,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key.toLowerCase() === 'm' && !(document.activeElement instanceof HTMLSelectElement)) setSound(!sound.enabled);
 });
 setSound(true);
-rig.setMode('broadcast');
+rig.setMode('free', true);
 
 const scrub = $<HTMLInputElement>('scrub');
 let scrubbing = false;
@@ -405,7 +405,7 @@ scrub.addEventListener('pointerup', () => (scrubbing = false));
 scrub.addEventListener('input', () => {
   pb.T = Number(scrub.value);
 });
-$('live').onclick = () => (pb.T = Math.max(pb.oldest, pb.newest - 0.2));
+$('live').onclick = () => (pb.T = pb.head);
 
 let bigBall = true;
 $<HTMLInputElement>('bigBall').onchange = (e) => (bigBall = (e.target as HTMLInputElement).checked);
@@ -419,7 +419,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     setPlaying(!pb.playing);
   } else if (e.key === 'ArrowLeft') pb.T = Math.max(pb.oldest, pb.T - 3);
-  else if (e.key === 'ArrowRight') pb.T = Math.min(pb.newest, pb.T + 3);
+  else if (e.key === 'ArrowRight') pb.T = Math.min(pb.head, pb.T + 3);
 });
 
 // ---------------------------------------------------------------- per-frame view logic
@@ -708,7 +708,7 @@ function frame() {
 
   if (!scrubbing && pb.started) {
     scrub.min = String(pb.oldest);
-    scrub.max = String(pb.newest);
+    scrub.max = String(pb.head);
     scrub.value = String(T);
   }
   if (pb.started) {

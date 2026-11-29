@@ -22,6 +22,7 @@ export class Playback {
   frames: Frame[] = [];
   events: Ev[] = [];
   T = 0;
+  head = 0;           // the furthest the playhead has been: "latest" (frames past it aren't shown yet)
   playing = true;
   speed = 1;
   pending = false;
@@ -40,7 +41,7 @@ export class Playback {
     this.events.push(...events);
     this.events.sort((a, b) => a.t - b.t);
     if (!this.started) {
-      this.T = this.frames[0].t;
+      this.T = this.head = this.frames[0].t;
       this.started = true;
     }
     const cut = this.newest - KEEP;
@@ -61,6 +62,7 @@ export class Playback {
 
   advance(dt: number) {
     if (this.started && this.playing) this.T = Math.min(this.T + dt * this.speed, this.newest);
+    this.head = Math.max(this.head, this.T);
   }
 
   needMore() {
