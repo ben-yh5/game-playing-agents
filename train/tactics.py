@@ -2,7 +2,7 @@
 
 A tactics player decides once per shot it faces, as soon as it has read the opponent's
 stroke (its reaction time after it), and once when a point is set up: where its next shot
-goes, how hard and how high, and where it waits (scripted.TACTIC). The plan is held in the
+goes, how hard, how high or with what spin, and where it waits (scripted.TACTICS). The plan is held in the
 state until the next decision, and the scripted player moves and swings to carry it out, so
 the play looks as human as the bot's whatever the network learns.
 """

@@ -1,6 +1,6 @@
 import json
 
-from sim import scripted
+from sim import env
 from train import league, tactics
 
 
@@ -29,5 +29,5 @@ def test_tactics_tournament_plays_tennis_with_planning_networks(tmp_path):
     s2 = json.loads((d / "seasons" / "season_0002.json").read_text())
     params = league.load_player(d, 2, s2["players"][0]["id"])
     assert params["pi"][0]["w"].shape[0] == tactics.OBS_DIM
-    assert params["pi"][-1]["w"].shape[1] == len(scripted.TACTIC)
+    assert params["pi"][-1]["w"].shape[1] == env.TACTIC_DIM
     assert json.loads((d / "config.json").read_text())["engine"] == "tactics"

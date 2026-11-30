@@ -12,7 +12,7 @@ Everything is saved in the same season format as `train.evolve`, so the Train an
 pages show it unchanged (config kind "evolution", engine "rl"). Tournaments are open-ended:
 run more seasons whenever you like.
 
-With --tactics (tennis) players are tactics players (train.tactics): the network only plans
+With --tactics (tennis, table tennis) players are tactics players (train.tactics): the network only plans
 each shot and the hand-written body plays it.
 
 Run:  uv run python -m train.league --name bad-league-1 --sport badminton --init runs/rl/bc-badminton.npz --seasons 50

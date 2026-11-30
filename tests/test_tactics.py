@@ -3,27 +3,33 @@ import jax.numpy as jnp
 import numpy as np
 
 from sim import env, scripted, traits as tr
-from sim.sports import TENNIS
+from sim.sports import TABLE_TENNIS, TENNIS
 from train import tactics
 
 sp = TENNIS
 
 
-def plan(**kw):
+def plan(sport="tennis", **kw):
     t = np.zeros(env.TACTIC_DIM, np.float32)
     for k, v in kw.items():
-        t[scripted.TACTIC.index(k)] = v
+        t[scripted.TACTICS[sport].index(k)] = v
     return jnp.asarray(t)
 
 
-@jax.jit
-def _step(st, key, plans):
-    st = tactics.hold(st, plans, tactics.deciding(st))
-    st2, ev, _ = env.step(sp, st, tactics.play(sp, st, key))
-    return jax.lax.cond(ev.point_end, lambda s: env.next_point(sp, s), lambda s: s, st2), ev
+_steps = {}
 
 
-def rally(p0, p1, steps=3000, seed=0):
+def _step(sp, st, key, plans):
+    if sp.name not in _steps:
+        def f(st, key, plans):
+            st = tactics.hold(st, plans, tactics.deciding(st))
+            st2, ev, _ = env.step(sp, st, tactics.play(sp, st, key))
+            return jax.lax.cond(ev.point_end, lambda s: env.next_point(sp, s), lambda s: s, st2), ev
+        _steps[sp.name] = jax.jit(f)
+    return _steps[sp.name](st, key, plans)
+
+
+def rally(p0, p1, steps=3000, seed=0, sp=TENNIS):
     """Player 0's landing spots (its own frame), its hits and decisions, vs a fixed-plan player 1."""
     st = env.with_bodies(env.init_state(sp, jax.random.PRNGKey(seed)), np.stack([tr.DEFAULT] * 2))
     key = jax.random.PRNGKey(seed + 1)
@@ -32,12 +38,12 @@ def rally(p0, p1, steps=3000, seed=0):
     for _ in range(steps):
         key, k = jax.random.split(key)
         decisions += int(tactics.deciding(st)[0])
-        st, ev = _step(st, k, plans)
+        st, ev = _step(sp, st, k, plans)
         hits += int(ev.hit[0])
         points += int(ev.point_end)
         if bool(ev.hit.any()):
             last = int(np.argmax(np.asarray(ev.hit)))
-        if bool(ev.bounce) and last == 0 and st.bounces == 1:
+        if bool(ev.bounce) and last == 0 and st.bounces == 1 and float(st.ball_pos[0]) > 0:
             lands.append(np.asarray(st.ball_pos[:2]) * env.M[0])
     return np.array(lands).reshape(-1, 2), hits, decisions, points
 
@@ -120,3 +126,16 @@ def test_no_planned_serve_is_unreturnable():
 
     assert returned(plan(side=1.0, pace=1.0)) > 0.55
     assert returned(plan()) > 0.9
+
+
+def test_a_table_tennis_plan_sets_depth_side_and_spin():
+    tt = TABLE_TENNIS
+    deep, _, _, _ = rally(plan("table_tennis", depth=0.9), plan("table_tennis"), 2000, sp=tt)
+    short, _, _, _ = rally(plan("table_tennis", depth=-0.9), plan("table_tennis"), 2000, sp=tt)
+    right, _, _, _ = rally(plan("table_tennis", side=0.9), plan("table_tennis"), 2000, sp=tt)
+    left, _, _, _ = rally(plan("table_tennis", side=-0.9), plan("table_tennis"), 2000, sp=tt)
+    assert len(deep) > 10 and len(short) > 10
+    assert np.median(deep[:, 0]) > np.median(short[:, 0]) + 0.4
+    assert np.median(right[:, 1]) > np.median(left[:, 1]) + 0.6
+    _, hits, _, points = rally(plan("table_tennis"), plan("table_tennis"), 2000, sp=tt)
+    assert points > 5 and hits / points > 2.0

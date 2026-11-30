@@ -9,13 +9,18 @@ yardstick in tournaments). Styles are what style tournaments evolve.
   width       how wide it aims, toward the sidelines
   position    where it waits: deep behind the baseline (0) or up toward the net (1)
 
-Tennis players can instead be given a tactic (an RL player's plan, numbers in [-1, 1]); it
-replaces the shot choice and the waiting spot, and the body still moves and swings as above.
+Tennis and table tennis players can instead be given a tactic (an RL player's plan, numbers in
+[-1, 1]); it replaces the shot choice and the waiting spot, and the body still moves and swings
+as above. Tennis (TACTICS["tennis"]):
   depth   where the shot lands: short (-1, a drop), mid-court (0) or at the baseline (1)
   side    across the court, left sideline (-1) to right sideline (1); for a serve, toward the T or wide
   pace    soft (-1) to flat out (1)
   height  how high it clears the net: skimming the tape (-1) to a high loopy ball (1)
   wait    where it waits: well behind the baseline (-1) to inside the service line (1)
+Table tennis (TACTICS["table_tennis"]): depth, side and pace as for tennis (pace up to a smash),
+  spin    heavy backspin (-1) to heavy topspin (1)
+  wait    where it waits: well back from the table (-1) to right at it (1)
+Serves keep to the range of the bot's own serves (which the bot returns).
 """
 import jax
 import jax.numpy as jnp
@@ -24,7 +29,8 @@ from . import env
 from .sports import Sport
 
 STYLE = ("aggression", "power", "margin", "touch", "width", "position")
-TACTIC = ("depth", "side", "pace", "height", "wait")
+TACTICS = {"tennis": ("depth", "side", "pace", "height", "wait"),
+           "table_tennis": ("depth", "side", "pace", "spin", "wait")}
 DEFAULT_STYLE = jnp.full(len(STYLE), 0.5)
 AGG, POW, MAR, TOU, WID, POS = range(len(STYLE))
 DEADBAND = 0.12          # closer than this to where it wants to be, a player stands still
@@ -73,8 +79,9 @@ def _lv(x, lo, mid, hi):
 
 def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
     if tactic is not None:
-        assert sp.name == "tennis", "tactics are for tennis players"
-        dep, sid, pac, hgt, wai = ((jnp.clip(tactic[j], -1.0, 1.0) + 1.0) * 0.5 for j in range(len(TACTIC)))
+        assert sp.name in TACTICS, f"no tactics for {sp.name}"
+        # hgt is spin for table tennis
+        dep, sid, pac, hgt, wai = ((jnp.clip(tactic[j], -1.0, 1.0) + 1.0) * 0.5 for j in range(env.TACTIC_DIM))
     s = DEFAULT_STYLE if style is None else jnp.asarray(style)
     agg, pw, mar, tou, wid, pos = (s[j] for j in range(len(STYLE)))
     m = env.M[i]
@@ -115,7 +122,7 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         vt = ball[:2] + jnp.array([-0.5, 0.0])
         target = jnp.where(volley, vt.at[0].set(jnp.minimum(vt[0], -sp.kitchen - 0.2)), target)
     elif tt:
-        home = jnp.array([_lv(pos, -sp.half - 1.4, -sp.half - 0.5, -sp.half - 0.2), 0.0])
+        home = jnp.array([_lv(wai if tactic is not None else pos, -sp.half - 1.4, -sp.half - 0.5, -sp.half - 0.2), 0.0])
         dir_h = bvel[:2] / (jnp.linalg.norm(bvel[:2]) + 1e-6)
         vh = jnp.linalg.norm(bvel[:2])
         # stand where the ball will be shortly after its bounce on our court, a step behind it
@@ -187,6 +194,14 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         hz = jnp.clip((ball[2] - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
         vmax = sp.hit_vmax_low + (sp.hit_vmax_high - sp.hit_vmax_low) * hz
         speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
+        if tactic is not None:
+            tx = _lv(dep, 0.5, 0.9, 1.3)
+            ty = _lv(sid, -0.68, 0.0, 0.68)
+            v = _lv(pac, 4.0, 9.0, 20.0)
+            v = v - (v - 4.0) * jnp.clip((0.9 - tx) / 0.4, 0.0, 1.0)     # a short ball has to be soft
+            w = _lv(hgt, -300.0, 300.0, 650.0)
+            smash = (v > 15.0) & (h > 0.3)          # a fast ball off a high one is struck down
+            speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
         spin_a = 2.0 * (w - sp.spin_min) / (sp.spin_max - sp.spin_min) - 1.0
     else:
         k3, k4 = jax.random.split(jax.random.fold_in(k1, 11))
@@ -213,6 +228,10 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         ty = jnp.where(serving, jax.random.uniform(k7, (), minval=-0.5, maxval=0.5), ty)
         v_srv = jax.random.uniform(k8, (), minval=6.0, maxval=9.0)
         w_srv = jax.random.uniform(jax.random.fold_in(k8, 1), (), minval=-300.0, maxval=300.0)
+        if tactic is not None:
+            tx = jnp.where(serving, _lv(dep, 0.5, 0.8, 1.15), tx)
+            ty = jnp.where(serving, _lv(sid, -0.5, 0.0, 0.5), ty)
+            v_srv, w_srv = _lv(pac, 6.0, 7.5, 9.0), _lv(hgt, -300.0, 0.0, 300.0)
         speed = jnp.where(serving, 2.0 * (v_srv - sp.serve_vmin) / (sp.serve_vmax - sp.serve_vmin) - 1.0, speed)
         spin_a = jnp.where(serving, 2.0 * (w_srv - sp.serve_spin_min) / (sp.serve_spin_max - sp.serve_spin_min) - 1.0,
                            spin_a)
