@@ -178,11 +178,13 @@ def _racket_parts(sp, n_envs, traits, actor=None, style=False, tactics=False):
 
     def actions(pa, pb, st, key, vs_bot):
         """Both players' env actions, and the state (tactics players' plans are kept in it)."""
-        if tactics:
+        if tactics:            # actor(params, obs, key) -> plan
             obs, dec = tobs_v(st), jax.vmap(tac.deciding)(st)
-            p0 = act_v(pa, obs[:, 0])
-            st = jax.vmap(tac.hold)(st, jnp.stack([p0, p0 if vs_bot else act_v(pb, obs[:, 1])], 1), dec)
-            return tplay_v[vs_bot](st, jax.random.split(key, n_envs)), st
+            ka, kb, kc = jax.random.split(key, 3)
+            p0 = jax.vmap(actor)(pa, obs[:, 0], jax.random.split(ka, n_envs))
+            p1 = p0 if vs_bot else jax.vmap(actor)(pb, obs[:, 1], jax.random.split(kb, n_envs))
+            st = jax.vmap(tac.hold)(st, jnp.stack([p0, p1], 1), dec)
+            return tplay_v[vs_bot](st, jax.random.split(kc, n_envs)), st
         if style:
             ka, kb = jax.random.split(key)
             a1 = bot(st, jax.random.split(kb, n_envs)) if vs_bot else styled[1](pb, st, jax.random.split(kb, n_envs))

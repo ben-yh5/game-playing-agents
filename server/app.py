@@ -108,7 +108,8 @@ class SportSim:
         self.scripted = [jax.jit(partial(scripted.action, sp, i=i)) for i in (0, 1)]
         self.styled = [jax.jit(lambda st, key, style, i=i: scripted.action(sp, st, i, key, style)) for i in (0, 1)]
         if sp.name in scripted.TACTICS:
-            self.plan = jax.jit(lambda st, params, i: league.policy(params, tactics.observe(sp, st)[i]), static_argnums=2)
+            self.plan = jax.jit(lambda st, params, key, i: tactics.choose(params, tactics.observe(sp, st)[i], key),
+                                static_argnums=3)
             self.hold = jax.jit(lambda st, plans: tactics.hold(st, plans, tactics.deciding(st)))
             self.tactic = [jax.jit(lambda st, key, i=i: scripted.action(sp, st, i, key, tactic=st.tactic[i]))
                            for i in (0, 1)]
@@ -233,7 +234,7 @@ class Session:
             plans = self.st.tactic
             for i, (kind, params, _) in enumerate(self.agents):
                 if kind == "tactics":
-                    plans = plans.at[i].set(self.sim.plan(self.st, params, i))
+                    plans = plans.at[i].set(self.sim.plan(self.st, params, jax.random.fold_in(k, 10 + i), i))
             self.st = self.sim.hold(self.st, plans)
         for i, (kind, style, _) in enumerate(self.agents):
             ki = jax.random.fold_in(k, i)

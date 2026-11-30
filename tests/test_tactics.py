@@ -139,3 +139,15 @@ def test_a_table_tennis_plan_sets_depth_side_and_spin():
     assert np.median(right[:, 1]) > np.median(left[:, 1]) + 0.6
     _, hits, _, points = rally(plan("table_tennis"), plan("table_tennis"), 2000, sp=tt)
     assert points > 5 and hits / points > 2.0
+
+
+def test_tactics_players_draw_their_plans_in_tournaments_as_in_training():
+    """Always taking their average plan, trained table tennis players never missed (55% of rallies
+    between the first run's top players timed out, none when plans are drawn as in training)."""
+    from train import networks as nets
+
+    p = nets.init_params(jax.random.PRNGKey(0), tactics.OBS_DIM, env.TACTIC_DIM)
+    obs = jnp.zeros(tactics.OBS_DIM)
+    a, b = (tactics.choose(p, obs, jax.random.PRNGKey(k)) for k in (1, 2))
+    assert float(jnp.abs(a - b).max()) > 0.1
+    assert float(jnp.abs(a).max()) <= 1.0

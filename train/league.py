@@ -165,9 +165,10 @@ def play_seasons(cfg: LeagueConfig, run_dir: Path, seasons: int, log=print):
     set_bodies = jax.jit(jax.vmap(lambda st, b: st._replace(body=b)))
     ev = evolve.EvoConfig(sport=cfg.sport, points=cfg.points, max_steps=cfg.max_steps, traits=True)
     n_pairs = P * (P - 1) // 2
-    match = evolve.make_runner(cfg.sport, n_pairs, ev, actor=policy, tactics=cfg.tactics)
-    vs_bot = evolve.make_runner(cfg.sport, cfg.eval_envs, ev, vs_bot=True, actor=policy, tactics=cfg.tactics)
-    vs_one = evolve.make_runner(cfg.sport, cfg.eval_envs, ev, actor=policy, tactics=cfg.tactics)
+    actor = tac.choose if cfg.tactics else policy
+    match = evolve.make_runner(cfg.sport, n_pairs, ev, actor=actor, tactics=cfg.tactics)
+    vs_bot = evolve.make_runner(cfg.sport, cfg.eval_envs, ev, vs_bot=True, actor=actor, tactics=cfg.tactics)
+    vs_one = evolve.make_runner(cfg.sport, cfg.eval_envs, ev, actor=actor, tactics=cfg.tactics)
     wall0 = json.loads(evolve.season_path(run_dir, L.season, "json").read_text())["wall"] if L.season else 0.0
     t0 = time.time()
 

@@ -36,6 +36,13 @@ def hold(st: env.State, plans, decide):
     return st._replace(tactic=jnp.where(decide[:, None], plans, st.tactic))
 
 
+def choose(params, obs, key):
+    """A tactics player's plan in tournaments and on the site: drawn as in training. Always taking
+    the average plan, players never miss (most first table tennis RL tournament rallies timed out)."""
+    from train import networks as nets
+    return jnp.clip(nets.sample_action(params, obs, key), -1.0, 1.0)
+
+
 def play(sp, st: env.State, key, bot=(False, False)):
     """Env actions for both players from their held plans (bot[i]: player i is the baseline bot)."""
     k0, k1 = jax.random.split(key)
