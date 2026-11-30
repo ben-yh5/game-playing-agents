@@ -19,7 +19,7 @@ as above. Tennis (TACTICS["tennis"]):
   wait    where it waits: well behind the baseline (-1) to inside the service line (1)
 Table tennis (TACTICS["table_tennis"]): depth, side and pace as for tennis (pace up to a smash),
   spin    heavy backspin (-1) to heavy topspin (1)
-  wait    where it waits: well back from the table (-1) to right at it (1)
+  wait    leans where it waits: back (-1) or in (1) from where it has time to react (see _tt_wait)
 Serves keep to the range of the bot's own serves (which the bot returns).
 """
 import jax
@@ -72,6 +72,65 @@ def _solve_elevation(sp: Sport, contact, a, m, target_dist, serve, clearance, do
     return best(jnp.clip(coarse + _FINE * step, -1.0, 1.0))   # refine around the coarse pick
 
 
+FLIGHT_DT, FLIGHT_N = 0.025, 48              # a ball's flight is looked ahead 1.2 s
+MOVE_T = 0.3                                 # time to get moving to a new shot and set for it (s)
+
+
+def _flight(sp: Sport, pos, vel, spin):
+    """(FLIGHT_N, 3) ball positions every FLIGHT_DT, ignoring anything it may hit."""
+    def body(c, _):
+        p, v = c
+        a = env.ball_accel(sp, v, spin)
+        s = jnp.linalg.norm(v)
+        v = (v + (a + sp.drag_k * s * v) * FLIGHT_DT) / (1.0 + sp.drag_k * s * FLIGHT_DT)
+        return (p + v * FLIGHT_DT, v), p + v * FLIGHT_DT
+    return jax.lax.scan(body, (pos, vel), None, length=FLIGHT_N)[1]
+
+
+def _tt_meet(sp: Sport, st, i, ball, vel, spin, before, me, off, cz, radius, vmax, smash_h):
+    """Where to stand to meet an incoming table tennis ball (own frame): at the earliest point of its
+    flight after it bounces on our court that we can get to in time, so a fast ball is met farther back.
+    Near the table a ball that will rise above smash_h (over the table) is let up to be smashed.
+    ball, vel, spin: what the player sees (world frame); off: the hitting zone's offset from the feet."""
+    m = env.M[i]
+    p, v, land, _ = env.fly_to_contact(sp, ball, vel, spin)
+    v2, w2 = env.floor_bounce(sp, v, spin)
+    t0 = jnp.where(before, land[2], 0.0)
+    ps = jnp.where(before, _flight(sp, p, v2, w2), _flight(sp, ball, vel, spin))
+    t = t0 + FLIGHT_DT * jnp.arange(1, FLIGHT_N + 1)
+    xy = (ps[:, :2] + st.misread[i] * st.body[i, 4] * jnp.clip(t0, 0.0, 2.0)) * m    # its own read of it
+    stand = xy - off + jnp.array([-0.3, 0.0])
+    stand = stand.at[:, 0].set(jnp.minimum(stand[:, 0], -sp.p_x_min))                   # feet behind the table
+    reach = jnp.sqrt(jnp.sum((xy - stand - off) ** 2, 1) + (ps[:, 2] - cz) ** 2) < 0.85 * radius
+    d = jnp.linalg.norm(stand - me, axis=1)
+    need = jnp.where(d < 2 * DEADBAND, 0.0, d / vmax + 0.5 * vmax / sp.p_amax)      # run there, speeding up first
+    hittable = reach & (ps[:, 2] > 0.35)                     # can be struck there (from above the knee)
+    ok = (need <= t) & hittable
+    smash = ok & (ps[:, 2] - sp.table_z > smash_h) & (stand[:, 0] > -sp.half - 1.5)
+    late = jnp.where(hittable, need - t, 1e3)                # none in time: the one it is least late for
+    k = jnp.where(smash.any(), jnp.argmax(smash), jnp.where(ok.any(), jnp.argmax(ok), jnp.argmin(late)))
+    return stand[k], smash.any()
+
+
+def _tt_wait(sp: Sport, st, i, ball, vel, spin, react):
+    """How far from the end line to wait for the opponent's next shot (own frame x): back far enough to
+    react and get to it. How hard they can hit it depends on how high our ball sits up for them."""
+    m = env.M[i]
+    mine = (st.last_hitter == i) & (st.phase == env.RALLY)
+    p, v, land, _ = env.fly_to_contact(sp, ball, vel, spin)
+    v2, _ = env.floor_bounce(sp, v, spin)
+    bounced = (ball[0] * m > 0) & (st.bounces >= jnp.where(st.is_serve, 2, 1))     # on their court already
+    rise = jnp.where(bounced, ball[2] - sp.table_z + jnp.maximum(vel[2], 0.0) ** 2 / (2 * env.G),
+                     jnp.where(land[0] * m > 0, v2[2] ** 2 / (2 * env.G), 0.2))
+    rise = jnp.where(mine, rise, 0.2)                 # until we have hit (or before it heads their way): a drive
+    pace = jnp.interp(rise, jnp.array([0.3, 0.6]), jnp.array([9.0, 20.0]))   # a drive up to a smash
+    # the distance a ball struck at that pace covers (quadratic drag) while we react and move
+    reach_t = react + MOVE_T
+    dist = jnp.log1p(sp.drag_k * pace * reach_t) / sp.drag_k
+    their = st.p_pos[1 - i, 0] * m - 0.3                                   # where they will meet it
+    return jnp.clip(their - dist - 0.3, -(sp.half + sp.x_back) + 0.3, -sp.half - 0.2)
+
+
 def _lv(x, lo, mid, hi):
     """Style value x in [0, 1] -> lo at 0, mid at 0.5 (the baseline bot), hi at 1."""
     return jnp.where(x < 0.5, lo + (mid - lo) * 2.0 * x, mid + (hi - mid) * (2.0 * x - 1.0))
@@ -87,7 +146,7 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
     m = env.M[i]
     me = st.p_pos[i] * m
     # what this player perceives: late to react to a new shot, and its own read of the landing
-    seen, seen_v, _, _, _, seen_pred = env.perceive(st, i)
+    seen, seen_v, seen_w, _, _, seen_pred = env.perceive(st, i)
     ball = seen * jnp.array([m, m, 1.0])
     bvel = seen_v * jnp.array([m, m, 1.0])
     pred = seen_pred[:2] * m
@@ -104,6 +163,10 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         volley = (~must_bounce & (st.bounces == 0) & (ball[0] < 0) & (ball[2] > 0.5) & (ball[2] < 1.7)
                   & (pred[0] < -sp.kitchen - 0.3))
         in_kitchen = me[0] >= -sp.kitchen
+
+    # this player's own hitting zone (height, arm span, racket hand), in its own frame
+    centre = env.reach_centre(sp, st.body, st.p_pos, st.p_z)[i] * jnp.array([m, m, 1.0])
+    radius = env.reach_radius(sp, st.body)[i]
 
     # --- movement target
     home = jnp.array([_lv(pos, -4.2, -3.3, -2.4) if sp.floor_stops else _lv(pos, -sp.half - 2.0, -sp.half - 0.5,
@@ -122,12 +185,13 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         vt = ball[:2] + jnp.array([-0.5, 0.0])
         target = jnp.where(volley, vt.at[0].set(jnp.minimum(vt[0], -sp.kitchen - 0.2)), target)
     elif tt:
-        home = jnp.array([_lv(wai if tactic is not None else pos, -sp.half - 1.4, -sp.half - 0.5, -sp.half - 0.2), 0.0])
-        dir_h = bvel[:2] / (jnp.linalg.norm(bvel[:2]) + 1e-6)
-        vh = jnp.linalg.norm(bvel[:2])
-        # stand where the ball will be shortly after its bounce on our court, a step behind it
-        target = jnp.where(before, pred + dir_h * jnp.clip(0.12 * vh, 0.3, 1.0), ball[:2] + dir_h * 0.2)
-        target = target + jnp.array([-0.3, 0.0])
+        # wait where there is time to react to their next shot (a style or plan leans nearer or farther)
+        lean = _lv(wai, -0.8, 0.0, 0.6) if tactic is not None else _lv(pos, -0.6, 0.0, 0.4)
+        wait_x = _tt_wait(sp, st, i, seen, seen_v, seen_w, st.body[i, 3]) + lean
+        home = jnp.array([jnp.minimum(wait_x, -sp.half - 0.2), 0.0])
+        vmax = sp.p_vmax * (1.0 - st.body[i, 5] * jnp.clip(st.t / env.TIRE_T, 0.0, 1.0))
+        target, let_up = _tt_meet(sp, st, i, seen, seen_v, seen_w, before, me, centre[:2] - me, centre[2], radius, vmax,
+                          _lv(agg, 0.6, 0.45, 0.32))
     else:
         if tactic is not None:
             home = jnp.array([_lv(wai, -sp.half - 2.0, -sp.half - 0.5, -6.0), 0.0])
@@ -137,11 +201,9 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         # volley when the ball is about to pass at a comfortable height
         target = jnp.where((ball[0] < 0) & (ball[2] > 0.6) & (ball[2] < 2.0) & (st.bounces == 0)
                            & ~st.is_serve, ball[:2] + jnp.array([-0.6, 0.0]), target)
-    # this player's own hitting zone (height, arm span, racket hand), in its own frame
-    centre = env.reach_centre(sp, st.body, st.p_pos, st.p_z)[i] * jnp.array([m, m, 1.0])
-    radius = env.reach_radius(sp, st.body)[i]
-    # stand so the ball arrives on the racket side
-    target = target - (centre[:2] - me)
+    if not tt:                                      # (table tennis players already allow for it)
+        # stand so the ball arrives on the racket side
+        target = target - (centre[:2] - me)
     target = jnp.where(incoming & (pred[0] < 0.5), target, home)
     gap = target - me
     des = jnp.where(jnp.linalg.norm(gap) < DEADBAND, 0.0, gap * 3.0 / sp.p_vmax)
@@ -181,7 +243,10 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
     elif tt:
         k3, k4, k5 = jax.random.split(jax.random.fold_in(k1, 5), 3)
         h = ball[2] - sp.table_z
-        smash = (h > _lv(agg, 0.6, 0.45, 0.32)) & jax.random.bernoulli(k3, _lv(agg, 0.3, 0.7, 0.95))
+        back = jnp.maximum(-me[0] - sp.half - 0.8, 0.0)       # how far back past arm's length of the table
+        # far from the table a ball is lifted high and deep (a lob) rather than driven or smashed
+        smash = ((h > _lv(agg, 0.6, 0.45, 0.32) - 0.05) & (back < 0.7)
+                 & jax.random.bernoulli(k3, _lv(agg, 0.3, 0.7, 0.95)))
         # a low ball over the table is pushed back with backspin; otherwise drive with topspin
         push = (h < 0.2) & (ball[0] > -sp.half + 0.2) & jax.random.bernoulli(k4, _lv(tou, 0.25, 0.6, 0.9))
         tx = jnp.where(push, jax.random.uniform(k5, (), minval=0.5, maxval=1.1),
@@ -200,8 +265,16 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
             v = _lv(pac, 4.0, 9.0, 20.0)
             v = v - (v - 4.0) * jnp.clip((0.9 - tx) / 0.4, 0.0, 1.0)     # a short ball has to be soft
             w = _lv(hgt, -300.0, 300.0, 650.0)
-            smash = (v > 15.0) & (h > 0.3)          # a fast ball off a high one is struck down
+            smash = (v > 15.0) & (h > 0.3) & (back < 0.7)     # a fast ball off a high one is struck down
             speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
+        # a lob carries deep only in a narrow band of pace (drag is heavy): about 10 m/s from a metre
+        # behind the end line, 12.5 from 3 m, 15 from 4 m (with heavy topspin)
+        lob = back > 0.0
+        dc = jnp.maximum(-ball[0] - sp.half, 0.0)
+        tx = jnp.where(lob, jax.random.uniform(k5, (), minval=0.8, maxval=1.15), tx)
+        v = jnp.where(lob, 9.2 + 0.2 * dc + 0.3 * dc ** 2, v)
+        w = jnp.where(lob, 500.0, w)
+        speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
         spin_a = 2.0 * (w - sp.spin_min) / (sp.spin_max - sp.spin_min) - 1.0
     else:
         k3, k4 = jax.random.split(jax.random.fold_in(k1, 11))
@@ -258,6 +331,8 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         in_reach = in_reach & ~(in_kitchen & (st.bounces == 0))   # never volley from the kitchen
     if tt:
         in_reach = in_reach & ~before                              # never strike before the bounce
+        # a ball it means to smash is let rise to smash height first
+        in_reach = in_reach & ~(let_up & (ball[2] - sp.table_z < _lv(agg, 0.6, 0.45, 0.32)) & (bvel[2] > 0))
     # a serve is struck where the toss comes back down to the contact height
     contact = jnp.where(serving, ball.at[2].set(env.serve_height(sp, st.body, i)), jnp.where(in_reach, ball, entry))
     az = jnp.arctan2(ty - contact[1], tx - contact[0])
@@ -266,7 +341,7 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
     if tt:
         c = contact * jnp.array([m, m, 1.0])
         a5 = jnp.where(serving, _solve_elevation(sp, c, a, m, tx, True, 0.03, own_first=True),
-                       _solve_elevation(sp, c, a, m, tx, False, 0.04, smash))
+                       _solve_elevation(sp, c, a, m, tx, False, 0.04 + 0.4 * back, smash))
     else:
         clearance = jnp.where(serving, 0.15, 0.3 if sp.floor_stops else 0.15 if pickle else 0.5) * _lv(mar, 0.4, 1.0, 2.0)
         if tactic is not None:
