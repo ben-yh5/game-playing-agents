@@ -4,7 +4,7 @@ import { esc, Page, playerId, prettySport, styleBars, styleWords, WORDS } from '
 import type { CustomPlayer } from './types';
 
 const STYLE = ['aggression', 'power', 'margin', 'touch', 'width', 'position'];
-export const RACKET = ['badminton', 'tennis', 'pickleball', 'table_tennis'];
+export const RACKET = ['badminton', 'tennis', 'table_tennis'];
 
 /** body sliders: [key, label, min, max, step, shown as] (ranges as the server checks them) */
 const BODY: [string, string, number, number, number, (v: number, p: Draft) => string][] = [

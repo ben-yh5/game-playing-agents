@@ -8,29 +8,6 @@ import { C, matte, shadows } from './look';
 const UP = new THREE.Vector3(0, 1, 0);
 const TRAIL_N = 36;
 
-/** perforated plastic ball: rings of dark holes on an equirectangular map */
-function holeTexture() {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 64;
-  const g = c.getContext('2d')!;
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, 128, 64);
-  g.fillStyle = '#4a4620';
-  for (const [lat, n] of [[0, 10], [32, 12], [-32, 12], [62, 5], [-62, 5]]) {
-    const y = 32 - (lat / 90) * 32;
-    for (let k = 0; k < n; k++) {
-      const x = ((k + (lat > 0 ? 0.5 : 0)) / n) * 128;
-      g.beginPath();
-      g.ellipse(x, y, 3.2 / Math.cos((lat * Math.PI) / 180), 3.2, 0, 0, Math.PI * 2);
-      g.fill();
-    }
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  return t;
-}
-
 /** soccer ball: dark patches on white (12 pentagon centres of an icosahedron) */
 function soccerTexture() {
   const c = document.createElement('canvas');
@@ -117,7 +94,6 @@ function basketballTexture() {
 export class BallView {
   group = new THREE.Group();
   private tennis: THREE.Mesh;
-  private pickle: THREE.Mesh;
   private tt: THREE.Mesh;
   private soccer: THREE.Mesh;
   private volley: THREE.Mesh;
@@ -138,9 +114,6 @@ export class BallView {
   constructor() {
     this.tennis = new THREE.Mesh(new THREE.SphereGeometry(0.0335, 16, 12), matte(C.ball));
     shadows(this.tennis, true, false);
-    this.pickle = new THREE.Mesh(new THREE.SphereGeometry(0.037, 20, 14),
-      new THREE.MeshStandardMaterial({ color: C.pickleball, map: holeTexture(), roughness: 0.6 }));
-    shadows(this.pickle, true, false);
     this.tt = new THREE.Mesh(new THREE.SphereGeometry(0.02, 16, 12), new THREE.MeshStandardMaterial({ color: C.ttBall, roughness: 0.7 }));
     shadows(this.tt, true, false);
     this.soccer = new THREE.Mesh(new THREE.SphereGeometry(0.11, 28, 18), new THREE.MeshStandardMaterial({ map: soccerTexture(), roughness: 0.55 }));
@@ -185,13 +158,12 @@ export class BallView {
       this.marks.push(m);
       this.group.add(m);
     }
-    this.group.add(this.tennis, this.pickle, this.tt, this.soccer, this.volley, this.hoops, this.shuttle, this.trail, this.marker);
+    this.group.add(this.tennis, this.tt, this.soccer, this.volley, this.hoops, this.shuttle, this.trail, this.marker);
   }
 
   setSport(name: string) {
     this.sport = name;
     this.tennis.visible = name === 'tennis';
-    this.pickle.visible = name === 'pickleball';
     this.tt.visible = name === 'table_tennis';
     this.soccer.visible = name.startsWith('soccer');
     this.volley.visible = name === 'volleyball';
@@ -209,7 +181,7 @@ export class BallView {
   update(pos: THREE.Vector3, vel: THREE.Vector3, trail: THREE.Vector3[], pred: THREE.Vector3 | null, time: number) {
     const team = this.sport.startsWith('soccer') || this.sport === 'volleyball' || this.sport === 'basketball';
     const s = this.big ? (team ? 1.4 : 2) : 1;        // team balls are big enough already
-    const obj = this.sport === 'tennis' ? this.tennis : this.sport === 'pickleball' ? this.pickle
+    const obj = this.sport === 'tennis' ? this.tennis
       : this.sport === 'table_tennis' ? this.tt : this.sport === 'volleyball' ? this.volley
       : this.sport === 'basketball' ? this.hoops
       : this.sport.startsWith('soccer') ? this.soccer : this.shuttle;

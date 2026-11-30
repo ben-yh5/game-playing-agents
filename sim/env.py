@@ -7,7 +7,7 @@ Action (8 floats in [-1, 1], in the player's own frame):
   0,1  desired velocity (unit disk -> max speed)
   2    jump if > 0.5 (badminton)
   3    swing if > 0 (hits when the ball is in reach and it is your turn)
-  4    shot speed      5 elevation      6 azimuth      7 spin (tennis, pickleball, table tennis)
+  4    shot speed      5 elevation      6 azimuth      7 spin (tennis, table tennis)
 """
 from typing import NamedTuple
 
@@ -41,8 +41,8 @@ PRED_STEPS = 180
 # phases
 SERVE, RALLY, OVER, PAUSE = 0, 1, 2, 3
 # reasons a point ended
-R_NONE, R_WINNER, R_OUT, R_NET, R_DOUBLE_FAULT, R_TIMEOUT, R_KITCHEN, R_VOLLEY = 0, 1, 2, 3, 4, 5, 6, 7
-REASONS = ["none", "winner", "out", "net", "double_fault", "timeout", "kitchen", "volley"]
+R_NONE, R_WINNER, R_OUT, R_NET, R_DOUBLE_FAULT, R_TIMEOUT, R_VOLLEY = 0, 1, 2, 3, 4, 5, 6
+REASONS = ["none", "winner", "out", "net", "double_fault", "timeout", "volley"]
 
 M = jnp.array([1.0, -1.0])   # player i's mirror sign
 
@@ -59,7 +59,6 @@ class State(NamedTuple):
     last_hitter: jax.Array
     bounces: jax.Array        # floor contacts since the last hit
     is_serve: jax.Array
-    is_return: jax.Array      # the ball in play is the return of serve
     net_touched: jax.Array
     grounded: jax.Array
     phase: jax.Array
@@ -209,7 +208,7 @@ def place_for_serve(sp: Sport, st: State, server, side, attempt) -> State:
         ball_pos=ball, ball_vel=jnp.zeros(3), ball_spin=jnp.zeros(3),
         p_pos=p_pos, p_vel=jnp.zeros((2, 2)), p_z=z2, p_vz=z2,
         last_hitter=jnp.int32(-1), bounces=jnp.int32(0), is_serve=jnp.array(False),
-        is_return=jnp.array(False), net_touched=jnp.array(False), grounded=jnp.array(False),
+        net_touched=jnp.array(False), grounded=jnp.array(False),
         phase=jnp.int32(SERVE), phase_t=jnp.float32(0.0),
         server=jnp.int32(server), side=jnp.int32(side), attempt=jnp.int32(attempt),
         winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
@@ -226,7 +225,7 @@ def init_state(sp: Sport, key, server=0, side=1) -> State:
     st = State(
         ball_pos=z(3), ball_vel=z(3), ball_spin=z(3), p_pos=z((2, 2)), p_vel=z((2, 2)),
         p_z=z(2), p_vz=z(2), p_swing=jnp.full(2, 9.0), last_hitter=jnp.int32(-1),
-        bounces=jnp.int32(0), is_serve=jnp.array(False), is_return=jnp.array(False),
+        bounces=jnp.int32(0), is_serve=jnp.array(False),
         net_touched=jnp.array(False),
         grounded=jnp.array(False), phase=jnp.int32(SERVE), phase_t=jnp.float32(0.0),
         t=jnp.float32(0.0), server=jnp.int32(server), side=jnp.int32(side),
@@ -328,8 +327,7 @@ def substep(sp: Sport, st: State, act, key):
         # judged below (obstruction); the serve bounces on both courts first
         bounce_ok = st.bounces <= jnp.where(st.is_serve, 2, 1)
     else:
-        must_bounce = (st.is_serve | st.is_return) if sp.two_bounce else st.is_serve
-        bounce_ok = jnp.where(must_bounce, st.bounces == 1, st.bounces <= 1)
+        bounce_ok = jnp.where(st.is_serve, st.bounces == 1, st.bounces <= 1)
     idx = jnp.arange(2)
     can = (rally & (st.last_hitter != idx) & (ball_side == idx) & ~st.grounded & bounce_ok
            & (act[:, 3] > 0) & (dist < radius))
@@ -354,7 +352,6 @@ def substep(sp: Sport, st: State, act, key):
     last_hitter = jnp.where(contact, who, st.last_hitter)
     bounces = jnp.where(contact, 0, st.bounces)
     is_serve = jnp.where(do_serve, True, jnp.where(any_hit, False, st.is_serve))
-    is_return = jnp.where(do_serve, False, jnp.where(any_hit, st.is_serve, st.is_return))
     net_touched = jnp.where(contact, False, st.net_touched)
     p_swing = jnp.where(contact & (idx == who), 0.0, p_swing)
     phase = jnp.where(do_serve, RALLY, st.phase)
@@ -448,7 +445,7 @@ def substep(sp: Sport, st: State, act, key):
         own_side = s == hitter_
         need = jnp.where(is_serve, 2, 1)
         srv_fault = is_serve & jnp.where(bounces == 0, ~own_side, (bounces == 1) & own_side)
-        srv_let = is_serve & (bounces == 1) & ~own_side & net_touched & sp.serve_lets
+        srv_let = is_serve & (bounces == 1) & ~own_side & net_touched
         lose_first = ~is_serve & (bounces == 0) & own_side
         done_ = bounces == need                              # the receiver let it bounce again
         # touching the floor: a fault or out before the ball has reached the opponent's court,
@@ -474,7 +471,7 @@ def substep(sp: Sport, st: State, act, key):
         # first bounce
         lose_first = first & (own_side | ~legal) & ~is_serve
         srv_fault = first & is_serve & (own_side | ~in_box)
-        srv_let = first & is_serve & in_box & net_touched & sp.serve_lets
+        srv_let = first & is_serve & in_box & net_touched
         dbl = srv_fault & (st.attempt + 1 >= sp.max_serves)
         second = bounces == 1
         w_first = jnp.where(lose_first, 1 - hitter_, -1)
@@ -492,13 +489,6 @@ def substep(sp: Sport, st: State, act, key):
     net_end = into_net & rally
     winner = jnp.where(net_end, 1 - hitter_, winner)
     reason = jnp.where(net_end, R_NET, reason)
-    if sp.kitchen > 0:
-        # volleying with the feet in the non-volley zone loses the point at once
-        volley = any_hit & (st.bounces == 0)
-        in_kitchen = jnp.abs(p_pos[hitter, 0]) <= sp.kitchen
-        k_fault = volley & in_kitchen
-        winner = jnp.where(k_fault, 1 - hitter, winner)
-        reason = jnp.where(k_fault, R_KITCHEN, reason)
     if sp.table_z > 0:
         # striking the ball before it has touched your court is obstruction (Law 2.5.8), unless
         # it had already passed beyond your end line without touching it (2.10.1.4)
@@ -519,7 +509,7 @@ def substep(sp: Sport, st: State, act, key):
     new = st._replace(
         ball_pos=ball_pos, ball_vel=ball_vel, ball_spin=ball_spin,
         p_pos=p_pos, p_vel=p_vel, p_z=p_z, p_vz=p_vz, p_swing=p_swing,
-        last_hitter=last_hitter, bounces=new_bounces, is_serve=is_serve, is_return=is_return,
+        last_hitter=last_hitter, bounces=new_bounces, is_serve=is_serve,
         net_touched=net_touched, grounded=grounded, phase=phase, phase_t=phase_t, t=t,
         attempt=attempt, winner=jnp.where(ended, winner, st.winner),
         reason=jnp.where(ended, reason, st.reason),
@@ -649,8 +639,7 @@ def observe(sp: Sport, st: State, traits: bool = False):
         bs = spin * jnp.array([m, m, 1.0])
         pr = pred[:2] * m
         elig = (st.phase == RALLY) & (st.last_hitter != i) & ~st.grounded
-        # must bounce before it may be hit (the serve; also the return under the two-bounce rule)
-        must = (st.is_serve | st.is_return) if sp.two_bounce else st.is_serve
+        must = st.is_serve          # must bounce before it may be hit
         if traits:
             c = reach_centre(sp, st.body, st.p_pos, st.p_z)[i] * jnp.array([m, m, 1.0])
             rel = b - c

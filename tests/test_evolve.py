@@ -87,7 +87,7 @@ def test_fixed_settings_cannot_change(tmp_path, monkeypatch):
     assert evolve.resolve_config("t", {"name": "t", "sigma": 0.1}).sigma == 0.1
 
 
-@pytest.mark.parametrize("sport", ["soccer_3v3", "volleyball", "basketball", "tennis", "badminton", "pickleball"])
+@pytest.mark.parametrize("sport", ["soccer_3v3", "volleyball", "basketball", "tennis", "badminton"])
 def test_every_sport_plays_a_tournament(tmp_path, sport):
     cfg = tiny(sport, pop=4, rounds=1, points=1, max_steps=100)
     run = evolve.play_seasons(cfg, tmp_path / sport, 2, log=lambda *_: None)

@@ -16,7 +16,7 @@ from sim.team_sports import TEAM_SPORTS
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "runs"
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
-TRAINABLE = ("badminton", "tennis", "pickleball", "table_tennis", "soccer_3v3", "volleyball", "basketball")
+TRAINABLE = ("badminton", "tennis", "table_tennis", "soccer_3v3", "volleyball", "basketball")
 # tournament settings the site may set: (low, high, type)
 SETTINGS = {
     "pop": (4, 4096, int), "rounds": (1, 32, int), "points": (1, 99, int),

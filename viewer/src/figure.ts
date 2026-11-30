@@ -167,10 +167,9 @@ export class Figure {
       return m;
     });
     const tennis = sport === 'tennis';
-    const pickle = sport === 'pickleball';
     const tt = sport === 'table_tennis';
-    this.racketLen = tennis ? 0.66 : pickle ? 0.42 : tt ? 0.26 : 0.64;
-    this.racket = pickle ? this.buildPaddle() : tt ? this.buildBat() : this.buildRacket(tennis);
+    this.racketLen = tennis ? 0.66 : tt ? 0.26 : 0.64;
+    this.racket = tt ? this.buildBat() : this.buildRacket(tennis);
     this.root.add(this.head, ...this.hands, ...this.shoes, this.racket);
     shadows(this.root);
     this.team = sport.startsWith('soccer') || sport === 'volleyball' || sport === 'basketball';
@@ -205,29 +204,6 @@ export class Figure {
     strings.scale.copy(ring.scale);
     strings.position.copy(ring.position);
     g.add(shaft, ring, strings);
-    return g;
-  }
-
-  private buildPaddle() {
-    // solid paddle, 16 x 8 in (length + width within the 24 in limit): handle + rounded face
-    const g = new THREE.Group();
-    const handle = 0.13;
-    const W = 0.2;
-    const L = 0.28;
-    const r = 0.07;
-    const grip = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.017, handle, 10), matte(C.racket));
-    grip.position.y = handle / 2;
-    const shape = new THREE.Shape();
-    shape.moveTo(-W / 2, 0);
-    shape.lineTo(W / 2, 0);
-    shape.lineTo(W / 2, L - r);
-    shape.quadraticCurveTo(W / 2, L, W / 2 - r, L);
-    shape.lineTo(-W / 2 + r, L);
-    shape.quadraticCurveTo(-W / 2, L, -W / 2, L - r);
-    shape.closePath();
-    const geo = new THREE.ExtrudeGeometry(shape, { depth: 0.014, bevelEnabled: false, curveSegments: 6 });
-    geo.translate(0, handle, -0.007);
-    g.add(grip, new THREE.Mesh(geo, matte(C.paddle)));
     return g;
   }
 

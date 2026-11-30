@@ -1,13 +1,11 @@
 # game-playing-agents
 
-Self-play agents for physical racket sports (badminton, tennis, pickleball and table tennis singles), with a
+Self-play agents for physical racket sports (badminton, tennis and table tennis singles), with a
 3D spectator viewer.
 
 - `sim/` JAX physics and rules. Shuttle drag (terminal velocity 6.7 m/s), tennis
   drag, Magnus lift, and a friction bounce calibrated to the ITF drop test. Also
   real court dimensions, service boxes, faults and lets, and a scripted baseline bot.
-  Pickleball adds a perforated-ball drag and a drop-test-calibrated bounce, the
-  kitchen (non-volley zone), the two-bounce rule and side-out scoring.
   Table tennis bounces the ball on a raised table (floor contact ends the rally), with
   strong drag and spin, serves that touch both courts, obstruction and games to 11.
 - `sim/team_env.py` team sports with N players a side: futsal-like soccer 3v3 (28 x 16 m,
@@ -38,7 +36,6 @@ npm --prefix viewer run dev          # http://localhost:5173
 ```bash
 uv run python -m train.ppo --sport tennis --name tennis-v1
 uv run python -m train.ppo --sport badminton --name badminton-v1
-uv run python -m train.ppo --sport pickleball --name pickleball-v1
 uv run python -m train.ppo --sport table_tennis --name table-tennis-v1
 ```
 

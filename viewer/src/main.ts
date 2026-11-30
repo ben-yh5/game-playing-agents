@@ -154,7 +154,7 @@ function connect() {
 const PAGES = ['live', 'players', 'seasons', 'lab', 'create'] as const;
 type PageName = (typeof PAGES)[number];
 const PAGE_LABELS: Record<PageName, string> = { live: 'Live', players: 'Players', seasons: 'Seasons', lab: 'Lab', create: 'Your players' };
-const SPORT_ORDER = ['badminton', 'tennis', 'pickleball', 'table_tennis', 'soccer_3v3', 'volleyball', 'basketball'];
+const SPORT_ORDER = ['badminton', 'tennis', 'table_tennis', 'soccer_3v3', 'volleyball', 'basketball'];
 function parseRoute() {
   const m = location.hash.match(/^#\/([a-z0-9_]+)\/([a-z]+)$/);
   const page = (PAGES as readonly string[]).includes(m?.[2] ?? '') ? (m![2] as PageName) : 'live';
@@ -266,11 +266,8 @@ function onMessage(m: any) {
   switch (m.type) {
     case 'hello':
       sports = m.sports;
-      // team sports have no table or kitchen
-      for (const v of Object.values(sports)) {
-        v.table_z ??= 0;
-        v.kitchen ??= 0;
-      }
+      // team sports have no table
+      for (const v of Object.values(sports)) v.table_z ??= 0;
       matchSport = '';
       send({ type: 'watch_runs' });      // tournaments, then live updates
       send({ type: 'players' });
@@ -439,7 +436,6 @@ const REASON_TEXT: Record<string, string> = {
   net: 'Into the net',
   double_fault: 'Double fault',
   timeout: 'Rally timed out',
-  kitchen: 'Volley in the kitchen',
   volley: 'Hit before the bounce',
   goal: 'Goal',
   half_time: 'Half time',
@@ -527,8 +523,8 @@ function renderBanner(T: number) {
     const made = pt.reason === 'goal' || pt.reason === 'one_point' || pt.reason === 'two_points';
     const who = made ? `${PLAYER_NAMES[pt.winner]} scores`
       : pt.winner === 2 ? (isTeam() ? `${pt.score.points.join(' – ')}` : 'no point') : `point ${PLAYER_NAMES[pt.winner]}`;
-    // pickleball and table tennis have one serve, so its only service fault ends the point
-    const oneServe = sport === 'pickleball' || sport === 'table_tennis';
+    // table tennis has one serve, so its only service fault ends the point
+    const oneServe = sport === 'table_tennis';
     const reason = oneServe && pt.reason === 'double_fault' ? 'Fault' : REASON_TEXT[pt.reason] ?? pt.reason;
     html = `<div class="b">${reason}<small>${who}</small></div>`;
   } else if (fl) {

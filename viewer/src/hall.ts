@@ -69,8 +69,7 @@ function table(g: THREE.Group, s: SportConsts) {
 
 function courtLines(g: THREE.Group, s: SportConsts) {
   const tennis = s.name === 'tennis';
-  const pickle = s.name === 'pickleball';
-  const w = tennis ? 0.05 : pickle ? 0.0508 : 0.04;   // pickleball lines are 2 in wide
+  const w = tennis ? 0.05 : 0.04;
   const mat = flat(C.line, 2);
   const z = 0.004;
   const seg = (x0: number, y0: number, x1: number, y1: number, width = w) => {
@@ -78,15 +77,12 @@ function courtLines(g: THREE.Group, s: SportConsts) {
     else rect(g, Math.min(x0, x1), Math.max(x0, x1), y0 - width / 2, y0 + width / 2, z, mat);
   };
   const H = s.half;
-  const dw = tennis ? 5.485 : pickle ? s.hw : 3.05;   // doubles half width
+  const dw = tennis ? 5.485 : 3.05;   // doubles half width
   for (const sgn of [-1, 1]) {
     seg(sgn * H, -dw, sgn * H, dw, tennis ? 0.1 : w);                // baseline
     seg(-H, sgn * s.hw, H, sgn * s.hw);                                // singles sideline
-    if (!pickle) seg(-H, sgn * dw, H, sgn * dw);                       // doubles sideline
-    if (pickle) {
-      seg(sgn * s.kitchen, -dw, sgn * s.kitchen, dw);                  // non-volley line
-      seg(sgn * s.kitchen, 0, sgn * H, 0);                             // centre line
-    } else if (tennis) {
+    seg(-H, sgn * dw, H, sgn * dw);                                    // doubles sideline
+    if (tennis) {
       seg(sgn * s.serve_far, -s.hw, sgn * s.serve_far, s.hw);          // service line
       seg(0, 0, sgn * s.serve_far, 0);                                 // centre service line
       seg(sgn * H, 0, sgn * (H - 0.1), 0);                             // centre mark
@@ -101,7 +97,7 @@ function courtLines(g: THREE.Group, s: SportConsts) {
 function net(g: THREE.Group, s: SportConsts) {
   const tennis = s.name === 'tennis';
   const tt = s.table_z > 0;
-  const full = tennis || s.name === 'pickleball' || tt;   // the net hangs down to the court (or table)
+  const full = tennis || tt;   // the net hangs down to the court (or table)
   const span = tennis ? 6.4 : s.post_y;
   const postH = tennis ? 1.07 : s.net_post;
   const top = (y: number) => Math.min(s.net_center + (s.net_post - s.net_center) * (y / s.post_y) ** 2, postH);
@@ -371,7 +367,6 @@ function basketballCourt(g: THREE.Group, s: SportConsts) {
 
 export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims } {
   const tennis = s.name === 'tennis';
-  const pickle = s.name === 'pickleball';
   const tt = s.table_z > 0;
   const g = new THREE.Group();
 
@@ -399,10 +394,6 @@ export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims 
   if (tennis) {
     rect(g, -(s.half + 6.4), s.half + 6.4, -(5.485 + 3.66), 5.485 + 3.66, 0.001, flat(C.tennisOut, 1));
     rect(g, -s.half, s.half, -5.485, 5.485, 0.002, flat(C.tennisIn, 1.5));
-  } else if (pickle) {
-    rect(g, -(s.half + s.x_back), s.half + s.x_back, -(s.hw + s.y_side), s.hw + s.y_side, 0.001, flat(C.pickleOut, 1));
-    rect(g, -s.half, s.half, -s.hw, s.hw, 0.002, flat(C.pickleIn, 1.5));
-    rect(g, -s.kitchen, s.kitchen, -s.hw, s.hw, 0.003, flat(C.kitchen, 1.75));
   } else if (tt) {
     rect(g, -(s.half + s.x_back), s.half + s.x_back, -(s.hw + s.y_side), s.hw + s.y_side, 0.001, flat(C.ttFloor, 1));
   } else {
@@ -413,7 +404,7 @@ export function buildHall(s: SportConsts): { group: THREE.Group; dims: HallDims 
   net(g, s);
 
   // umpire camera position (no chair drawn); the table tennis umpire sits level with the net
-  const umpY = -((tennis ? 5.485 : pickle ? s.hw : tt ? s.hw : 3.05) + (tt ? 2.2 : 1.1));
+  const umpY = -((tennis ? 5.485 : tt ? s.hw : 3.05) + (tt ? 2.2 : 1.1));
   const seatH = tennis ? 2.0 : tt ? 0.4 : 1.5;
 
   return { group: g, dims: { hx, hy, umpire: v3(0, umpY, seatH + 0.95) } };

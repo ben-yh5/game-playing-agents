@@ -43,9 +43,6 @@ const RECIPES: Record<string, [number, () => Synth]> = {
   // badminton: crisp high "thwick"; the shuttle lands with a soft tap
   shuttleHit: [0.08, () => mix(noiseBurst(0.004, 9000, 2500), ring(1350, 0.008, 0.35), ring(2600, 0.005, 0.2))],
   shuttleLand: [0.06, () => mix(noiseBurst(0.004, 3000, 400), ring(700, 0.006, 0.15))],
-  // pickleball: hollow plastic "pock"
-  pickleHit: [0.1, () => mix(noiseBurst(0.003, 5000, 600), ring(1050, 0.02, 0.8), ring(1880, 0.012, 0.35))],
-  pickleBounce: [0.08, () => mix(noiseBurst(0.003, 3500, 300), ring(760, 0.015, 0.6), ring(1400, 0.008, 0.2))],
   // table tennis: light celluloid "tock", a woody table tick, a duller floor tap
   ttHit: [0.07, () => mix(noiseBurst(0.002, 9000, 1500), ring(2300, 0.01, 0.6), ring(3600, 0.006, 0.3))],
   ttTable: [0.08, () => mix(noiseBurst(0.002, 7000, 1000), ring(1650, 0.012, 0.6), ring(420, 0.02, 0.35))],
@@ -189,7 +186,6 @@ export class Sound {
 export function soundsFor(sport: string) {
   if (sport === 'tennis') return { hit: 'tennisHit', bounce: 'tennisBounce' };
   if (sport === 'badminton') return { hit: 'shuttleHit', bounce: 'shuttleLand' };
-  if (sport === 'pickleball') return { hit: 'pickleHit', bounce: 'pickleBounce' };
   if (sport === 'table_tennis') return { hit: 'ttHit', bounce: 'ttTable' };
   if (sport.startsWith('soccer')) return { hit: 'kick', bounce: 'ballThud' };
   if (sport.startsWith('volleyball')) return { hit: 'volleyHit', bounce: 'ballThud' };
