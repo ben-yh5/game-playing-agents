@@ -7,6 +7,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from server.names import name_teams, team_name
@@ -243,3 +244,27 @@ def stop_run(name: str):
         except ProcessLookupError:
             pass
     return len(pids)
+
+
+def remaining(name: str) -> int:
+    """Seasons a tournament still has to play of what it was last asked for."""
+    d = RUNS / name
+    seg = _lines(d / "segments.jsonl")[-1]
+    return max(seg["to"] - _progress(json.loads((d / "config.json").read_text()), _lines(d / "evolution.jsonl"),
+                                      seg["to"])["done"], 1)
+
+
+def resume_after_deploy(restart_site, wait=30.0):
+    """New code has arrived: stop every running tournament, restart the site, then resume each from
+    its last finished season for the seasons it had left (they now play on the new code)."""
+    running = [d.name for d in sorted(RUNS.glob("*/")) if run_pids(d.name)]
+    left = {n: remaining(n) for n in running}
+    for n in running:
+        stop_run(n)
+    t0 = time.time()
+    while any(run_pids(n) for n in running) and time.time() - t0 < wait:
+        time.sleep(0.5)
+    restart_site()
+    for n in running:
+        continue_run({"name": n, "seasons": left[n]})
+    return left

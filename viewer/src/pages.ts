@@ -509,9 +509,12 @@ export class LabPage extends Page {
 
   private history(r: Run) {
     let prev: Record<string, unknown> | null = null;
+    let code: string | undefined;
     const rows = (r.segments ?? []).map((s) => {
       const changed = FIELDS.filter((f) => !prev || prev[f.key] !== s.config[f.key]).map((f) => `${f.label.toLowerCase()} ${s.config[f.key]}`);
+      if (s.code && s.code !== code) changed.unshift(`code ${s.code}`);       // the game changed under it
       prev = s.config;
+      code = s.code;
       return `<tr><td>seasons ${s.from}–${s.to}</td><td>${s.started}</td><td>${changed.join(' · ') || 'same settings'}</td></tr>`;
     });
     return `<table class="cmp-table">${rows.join('')}</table>`;

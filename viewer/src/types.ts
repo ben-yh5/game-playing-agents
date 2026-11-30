@@ -125,7 +125,7 @@ export interface Run {
   seasons?: SeasonRow[];
   standings?: { season: number; players: EvoPlayer[] };
   status?: 'running' | 'finished' | 'stopped' | 'paused';
-  segments?: { from: number; to: number; started: string; config: Record<string, unknown> }[];
+  segments?: { from: number; to: number; started: string; config: Record<string, unknown>; code?: string }[];
   progress?: { done: number; total: number; wall: number; eta: number | null };
 }
 

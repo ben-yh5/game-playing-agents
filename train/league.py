@@ -156,7 +156,7 @@ def play_seasons(cfg: LeagueConfig, run_dir: Path, seasons: int, log=print):
     L = League(cfg, run_dir)
     with open(run_dir / "segments.jsonl", "a") as f:
         f.write(json.dumps({"from": L.season + 1, "to": L.season + seasons, "config": asdict(cfg),
-                            "started": time.strftime("%Y-%m-%d %H:%M")}) + "\n")
+                            "started": time.strftime("%Y-%m-%d %H:%M"), "code": evolve.code_version()}) + "\n")
     P, E, G = cfg.pop, cfg.envs, cfg.groups
     pc = ppo_cfg(cfg)
     rollout = jax.jit(jax.vmap(tac.make_rollout(sp, pc) if cfg.tactics else make_rollout(sp, pc, jnp.zeros(0)),

@@ -37,3 +37,18 @@ def test_delete_refuses_running_unknown_or_odd_names(tmp_path, monkeypatch):
     for bad in ("nope", "../busy", "", "busy/.."):
         with pytest.raises(ValueError):
             runs.delete_run(bad)
+
+
+def test_a_deploy_resumes_running_tournaments_for_the_seasons_they_had_left(tmp_path, monkeypatch):
+    monkeypatch.setattr(runs, "RUNS", tmp_path)
+    for name, done in (("busy", 12), ("idle", 3)):
+        d = make(tmp_path, name)
+        (d / "segments.jsonl").write_text(json.dumps({"from": 1, "to": 50}) + "\n")
+        (d / "evolution.jsonl").write_text("".join(json.dumps({"season": s, "wall": 1.0}) + "\n" for s in range(1, done + 1)))
+    alive = {"busy"}
+    log = []
+    monkeypatch.setattr(runs, "run_pids", lambda n: [1] if n in alive else [])
+    monkeypatch.setattr(runs, "stop_run", lambda n: (log.append(("stop", n)), alive.discard(n)))
+    monkeypatch.setattr(runs, "continue_run", lambda spec: log.append(("continue", spec["name"], spec["seasons"])))
+    assert runs.resume_after_deploy(lambda: log.append(("site",))) == {"busy": 38}
+    assert log == [("stop", "busy"), ("site",), ("continue", "busy", 38)], "paused tournaments stay paused"

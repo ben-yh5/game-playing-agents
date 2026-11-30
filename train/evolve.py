@@ -284,6 +284,13 @@ def make_runner(sport: str, n_envs: int, cfg: EvoConfig, vs_bot=False, actor=Non
     return run
 
 
+def code_version():
+    """The deployed code's version (CODE_VERSION, written by deploy.sh), so a tournament shows when
+    the game changed under it."""
+    f = Path(__file__).resolve().parent.parent / "CODE_VERSION"
+    return f.read_text().strip() if f.exists() else None
+
+
 def swiss_pairs(rng: np.random.Generator, score):
     """Pair neighbours in the standings (random order within equal scores)."""
     order = np.lexsort((rng.random(len(score)), -score))
@@ -441,7 +448,7 @@ def play_seasons(cfg: EvoConfig, run_dir: Path, seasons: int, log=print):
     t = Tournament(cfg, run_dir)
     with open(run_dir / "segments.jsonl", "a") as f:
         f.write(json.dumps({"from": t.season + 1, "to": t.season + seasons, "config": asdict(cfg),
-                            "started": time.strftime("%Y-%m-%d %H:%M")}) + "\n")
+                            "started": time.strftime("%Y-%m-%d %H:%M"), "code": code_version()}) + "\n")
     team = cfg.sport in TEAM_SPORTS
     reasons = team_env.REASONS if team else env.REASONS
     # yardstick games run as two wide batches (a GPU plays many games for about the price of one):
