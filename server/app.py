@@ -17,8 +17,10 @@ A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
   client -> season {name, season}                     one season's standings and stats
   client -> delete_run {name}                         delete a paused tournament for good
 
-Agent ids: "scripted" (the baseline bot) or "evo/<run>/<season>/<player id>" for a player
-of a style tournament.
+Agent ids: "scripted" (the baseline bot), "evo/<run>/<season>/<player id>" for a player
+of a style tournament, or "custom/<id>" for a player made on the site (racket sports).
+  client -> players {}                                players made on the site
+  client -> save_player {player} / delete_player {id} then players {players} goes to every viewer
 
 Team sports (soccer_3v3, volleyball, basketball; their constants carry "kind" and "n"):
 the match agents are one id per team, the match message adds bodies ([[height, span, hand],
@@ -45,7 +47,7 @@ import websockets
 from sim import env, scripted, traits, team_env, team_scripted
 from sim.scoring import make_score
 from sim.sports import SPORTS
-from server import runs as runlib
+from server import custom, runs as runlib
 from server.names import roster
 from sim.team_sports import TEAM_SPORTS
 from train import evolve, league, tactics
@@ -93,6 +95,9 @@ def player_label(aid):
     """How a player is shown: 'Name · #3 in season 12' (the bot is the baseline bot)."""
     if aid == "scripted":
         return "Baseline bot"
+    if aid.startswith("custom/"):
+        p = custom.get(RUNS, aid[7:])
+        return f"{p['name']} · {p['age']}"
     _, run, season, pid = aid.split("/")
     p = next((p for p in runlib.evo_season(RUNS / run, int(season))["players"] if p["id"] == int(pid)), None)
     return f"{p['name']} · #{p['rank']} in season {season}" if p else f"player {pid}"
@@ -206,6 +211,9 @@ class Session:
         """(kind, style, body): the baseline bot (with a random human body) or a tournament player."""
         if aid == "scripted":
             return ("scripted", None, traits.sample(self.rng, 1)[0].tolist())
+        if aid.startswith("custom/"):
+            p = custom.get(RUNS, aid[7:])
+            return ("style", custom.style(p), custom.body(p))
         run, season, pid = parse_player(aid, self.sp.name)
         body = evolve.load_body(RUNS / run, season, pid)[0].tolist()
         if json.loads((RUNS / run / "config.json").read_text())["engine"] == "tactics":
@@ -394,6 +402,8 @@ class TeamSession:
         rng = np.random.default_rng(seed)
         team_bodies = []
         for t, a in enumerate(agent_ids):
+            if a.startswith("custom/"):
+                raise ValueError("players made on the site play racket sports only")
             if a == "scripted":
                 team_bodies.append(traits.sample(rng, self.sp.n))
             else:
@@ -528,7 +538,11 @@ class TeamSession:
         return frames, events
 
 
+VIEWERS = set()
+
+
 async def handle(ws):
+    VIEWERS.add(ws)
     session = None
     watcher = None
     await ws.send(json.dumps({
@@ -566,6 +580,15 @@ async def handle(ws):
             elif kind == "delete_run":
                 runlib.delete_run(str(msg.get("name", "")))
                 await ws.send(json.dumps({"type": "run_deleted", "name": msg.get("name")}))
+            elif kind == "players":
+                await ws.send(json.dumps({"type": "players", "players": custom.all_players(RUNS)}))
+            elif kind in ("save_player", "delete_player"):
+                if kind == "save_player":
+                    p = custom.save(RUNS, msg.get("player", {}))
+                    await ws.send(json.dumps({"type": "player_saved", "player": p}))
+                else:
+                    custom.delete(RUNS, str(msg.get("id", "")))
+                websockets.broadcast(VIEWERS, json.dumps({"type": "players", "players": custom.all_players(RUNS)}))
             elif kind == "stop_run":
                 n = runlib.stop_run(str(msg.get("name", "")))
                 await ws.send(json.dumps({"type": "run_stopped", "name": msg.get("name"), "processes": n}))
@@ -574,6 +597,7 @@ async def handle(ws):
         except Exception as e:          # report to the viewer instead of dropping the socket
             await ws.send(json.dumps({"type": "error", "message": f"{type(e).__name__}: {e}"}))
             raise
+    VIEWERS.discard(ws)
     if watcher is not None:
         watcher.cancel()
 
