@@ -108,7 +108,7 @@ class SportSim:
         self.scripted = [jax.jit(partial(scripted.action, sp, i=i)) for i in (0, 1)]
         self.styled = [jax.jit(lambda st, key, style, i=i: scripted.action(sp, st, i, key, style)) for i in (0, 1)]
         if sp.name in scripted.TACTICS:
-            self.plan = jax.jit(lambda st, params, key, i: tactics.choose(params, tactics.observe(sp, st)[i], key),
+            self.plan = jax.jit(lambda st, params, key, i: tactics.choose(params, tactics.observe(sp, st)[i], key, tactics.NOISE[sp.name]),
                                 static_argnums=3)
             self.hold = jax.jit(lambda st, plans: tactics.hold(st, plans, tactics.deciding(st)))
             self.tactic = [jax.jit(lambda st, key, i=i: scripted.action(sp, st, i, key, tactic=st.tactic[i]))

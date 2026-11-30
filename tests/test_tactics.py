@@ -141,13 +141,18 @@ def test_a_table_tennis_plan_sets_depth_side_and_spin():
     assert points > 5 and hits / points > 2.0
 
 
-def test_tactics_players_draw_their_plans_in_tournaments_as_in_training():
-    """Always taking their average plan, trained table tennis players never missed (55% of rallies
-    between the first run's top players timed out, none when plans are drawn as in training)."""
+def test_tournament_plans_carry_some_of_the_training_noise():
+    """Always taking their average plan, trained table tennis players never missed (89% of rallies
+    between the first run's top players timed out); with all the training noise they mostly missed."""
     from train import networks as nets
 
     p = nets.init_params(jax.random.PRNGKey(0), tactics.OBS_DIM, env.TACTIC_DIM)
     obs = jnp.zeros(tactics.OBS_DIM)
-    a, b = (tactics.choose(p, obs, jax.random.PRNGKey(k)) for k in (1, 2))
-    assert float(jnp.abs(a - b).max()) > 0.1
-    assert float(jnp.abs(a).max()) <= 1.0
+    keys = jax.random.split(jax.random.PRNGKey(1), 2000)
+    spread = {}
+    for sport, noise in tactics.NOISE.items():
+        plans = jax.vmap(lambda k: tactics.choose(p, obs, k, noise))(keys)
+        spread[sport] = float(plans.std(0).mean() / jnp.exp(nets.log_std(p)).mean())
+        assert float(jnp.abs(plans).max()) <= 1.0
+    assert 0.6 < spread["table_tennis"] < 0.85
+    assert 0.15 < spread["tennis"] < 0.35

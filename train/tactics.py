@@ -36,11 +36,17 @@ def hold(st: env.State, plans, decide):
     return st._replace(tactic=jnp.where(decide[:, None], plans, st.tactic))
 
 
-def choose(params, obs, key):
-    """A tactics player's plan in tournaments and on the site: drawn as in training. Always taking
-    the average plan, players never miss (most first table tennis RL tournament rallies timed out)."""
+# share of the training noise in tournament and site plans: always taking the average plan, table
+# tennis players never missed (89% of top-4 rallies timed out), with all of it they mostly miss
+# (37% of points vs the bot, 83% without); tennis rallies end either way
+NOISE = {"tennis": 0.25, "table_tennis": 0.75}
+
+
+def choose(params, obs, key, noise):
+    """A tactics player's plan in tournaments and on the site: its average plan plus some noise."""
     from train import networks as nets
-    return jnp.clip(nets.sample_action(params, obs, key), -1.0, 1.0)
+    m = nets.policy_mean(params, obs)
+    return jnp.clip(m + noise * jnp.exp(nets.log_std(params)) * jax.random.normal(key, m.shape), -1.0, 1.0)
 
 
 def play(sp, st: env.State, key, bot=(False, False)):
