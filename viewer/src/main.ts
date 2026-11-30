@@ -6,6 +6,7 @@ import { buildHall, type HallDims } from './hall';
 import { C, KEEPER_COLORS, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
 import { Sound, soundsFor } from './sound';
+import { CreatePage } from './create';
 import { LabPage, PlayersPage, SeasonsPage, Store, playerId, prettySport } from './pages';
 import type { Ev, Frame, Score, SportConsts } from './types';
 
@@ -150,9 +151,9 @@ function connect() {
 }
 
 // ---------------------------------------------------------------- pages: #/<sport>/<live|players|seasons|lab>
-const PAGES = ['live', 'players', 'seasons', 'lab'] as const;
+const PAGES = ['live', 'players', 'seasons', 'lab', 'create'] as const;
 type PageName = (typeof PAGES)[number];
-const PAGE_LABELS: Record<PageName, string> = { live: 'Live', players: 'Players', seasons: 'Seasons', lab: 'Lab' };
+const PAGE_LABELS: Record<PageName, string> = { live: 'Live', players: 'Players', seasons: 'Seasons', lab: 'Lab', create: 'Your players' };
 const SPORT_ORDER = ['badminton', 'tennis', 'pickleball', 'table_tennis', 'soccer_3v3', 'volleyball', 'basketball'];
 function parseRoute() {
   const m = location.hash.match(/^#\/([a-z0-9_]+)\/([a-z]+)$/);
@@ -175,6 +176,7 @@ const pages = {
   players: new PlayersPage($('playersPage'), store, watch),
   seasons: new SeasonsPage($('seasonsPage'), store, watch),
   lab: new LabPage($('labPage'), store, watch),
+  create: new CreatePage($('createPage'), store, watch),
 };
 store.onChange(() => {
   // the first results of a tournament: replace the bot-vs-bot placeholder on Live
@@ -271,6 +273,7 @@ function onMessage(m: any) {
       }
       matchSport = '';
       send({ type: 'watch_runs' });      // tournaments, then live updates
+      send({ type: 'players' });
       route();
       break;
     case 'match':
@@ -296,6 +299,13 @@ function onMessage(m: any) {
       break;
     case 'run_started':
       toast(`Started ${m.name}`);
+      break;
+    case 'players':
+      store.custom = m.players;
+      store.changed();
+      break;
+    case 'player_saved':
+      toast(`Saved ${m.player.name}`);
       break;
     case 'run_deleted':
       toast(`Deleted ${m.name}`);

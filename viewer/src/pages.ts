@@ -3,12 +3,12 @@
 // tournaments that the server keeps up to date.
 import { chart, endings, fmtTime, pct, REASON_COLORS } from './dashboard';
 import { C } from './look';
-import type { EvoPlayer, Run, SeasonData, SeasonRow } from './types';
+import type { CustomPlayer, EvoPlayer, Run, SeasonData, SeasonRow } from './types';
 
 export const prettySport = (s: string) =>
   s === 'soccer_3v3' ? 'Soccer' : (s.charAt(0).toUpperCase() + s.slice(1)).replace('_', ' ');
 const trait = (t: string) => t.replace(/_/g, ' ');
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+export const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
 /** a match to watch: two agent ids ("scripted" or evo/<run>/<season>/<id>) and why it's interesting */
 export type Watch = (sport: string, ids: [string, string], caption: string) => void;
@@ -17,7 +17,7 @@ export const playerId = (run: string, season: number, p: { id: number }) => `evo
 
 // ---------------------------------------------------------------------------- words for styles
 
-const WORDS: Record<string, [string, string]> = {
+export const WORDS: Record<string, [string, string]> = {
   aggression: ['patient', 'aggressive'], power: ['soft hands', 'big hitter'], margin: ['paints the lines', 'safe margins'],
   touch: ['deep game', 'touch player'], width: ['down the middle', 'wide angles'], position: ['baseliner', 'net rusher'],
 };
@@ -67,6 +67,9 @@ export class Store {
   chosen = new Map<string, string>();
   seasonOf = new Map<string, number>();
   private listeners: (() => void)[] = [];
+
+  /** players made on the site (server/custom.py) */
+  custom: CustomPlayer[] = [];
 
   constructor(readonly send: (o: object) => void) {}
 
@@ -171,7 +174,7 @@ function empty(sport: string, what: string, r?: Run) {
 }
 
 /** redraw at most twice a second, and only while the page is on screen */
-abstract class Page {
+export abstract class Page {
   protected dirty = true;
   sport = '';
   visible = false;

@@ -134,3 +134,12 @@ export interface SeasonData extends SeasonRow {
   players: EvoPlayer[];
   vs_hof?: { season: number; id: number; win: number }[];
 }
+
+/** a player made on the site; plays any racket sport */
+export interface CustomPlayer {
+  id: string;
+  name: string;
+  age: number;
+  body: { height: number; span: number; hand: number; reaction: number; misread: number; fatigue: number };
+  style: Record<string, number>;
+}

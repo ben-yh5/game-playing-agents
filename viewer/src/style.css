@@ -128,7 +128,8 @@ input[type='checkbox'] { accent-color: var(--ink); margin: 0 4px 0 0; }
 
 body:not([data-page='live']) :is(#scene, #score, #matchup, #bar, #nav, #help, #labels, #banner, #loading) { display: none; }
 .page { display: none; position: fixed; inset: 0; padding: 66px 20px 90px; overflow-y: auto; background: var(--bg); z-index: 6; }
-body[data-page='players'] #playersPage, body[data-page='seasons'] #seasonsPage, body[data-page='lab'] #labPage { display: block; }
+body[data-page='players'] #playersPage, body[data-page='seasons'] #seasonsPage, body[data-page='lab'] #labPage,
+body[data-page='create'] #createPage { display: block; }
 /* content column: at most 1120px wide, centered (padding, so every child lines up) */
 .page { padding-left: max(20px, calc((100% - 1120px) / 2)); padding-right: max(20px, calc((100% - 1120px) / 2)); }
 .page h2 { margin: 0; font-size: 20px; font-weight: 650; }
@@ -225,6 +226,23 @@ button.danger { color: #c2410c; border-color: rgba(194, 65, 12, 0.3) !important;
 .lab-form label { display: flex; justify-content: space-between; align-items: center; gap: 10px; color: var(--muted); }
 .lab-form input { font: inherit; width: 200px; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; }
 .lab-form .hint { font-size: 10px; color: var(--muted); margin-top: -4px; }
+
+/* Your players */
+.cr-form { max-width: 860px; }
+.cr-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 28px; margin: 8px 0; }
+.cr-row { display: grid; grid-template-columns: 96px 1fr 110px; align-items: center; gap: 8px; color: var(--muted); margin: 5px 0; }
+.cr-row input[type=range] { accent-color: var(--ink); width: 100%; }
+.cr-row input:not([type=range]) { font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; grid-column: 2 / 4; }
+.cr-row .seg { grid-column: 2 / 4; }
+.cr-row output { color: var(--ink); font-size: 12px; }
+.cr-style { grid-template-columns: 76px 64px 1fr 64px; }
+.cr-style small { font-size: 10px; text-align: center; }
+.cr-form .hint { font-size: 10px; color: var(--muted); }
+.cr-card .cr-play { display: flex; gap: 6px; margin-top: 10px; }
+.cr-card select { flex: 1; min-width: 0; font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+.cr-actions { display: flex; gap: 6px; margin-top: 6px; }
+.cr-actions button { border-color: var(--line); }
+@media (max-width: 760px) { .cr-cols { grid-template-columns: 1fr; } }
 
 /* narrower screens: the nav takes two rows */
 @media (max-width: 860px) {
