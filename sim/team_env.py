@@ -28,7 +28,7 @@ action:
   6,7  pass direction; a shot is aimed at the rim, 6 turns it by up to 0.1 rad
 A free ball in a player's hands reach is caught automatically (passes, rebounds, loose balls).
 
-Bodies (State.body, (2N, traits.DIM): height, arm span, hand, ..., fatigue; see sim/traits.py). The sport constants
+Bodies (State.body, (2N, traits.DIM): height, arm span, hand, ..., fatigue, agility; see sim/traits.py). The sport constants
 are for the default body, which plays exactly as without bodies. Height scales every reach
 and contact height (soccer: the head, the keeper's hands, the ball/body contact; volleyball:
 the reach sphere, block and serve contact; basketball: the release and hold height, the
@@ -55,7 +55,6 @@ from .team_sports import TeamSport
 G, DT, SUBSTEPS, DECISION_DT, FRAME_EVERY = env.G, env.DT, env.SUBSTEPS, env.DECISION_DT, env.FRAME_EVERY
 M = env.M
 ACT_DIM = 8
-N_GAME = 10
 KICKOFF_DELAY = 0.6
 SERVE_DELAY = 1.0       # volleyball: a standing float serve is struck about this long after the restart
 TOSS_T = 0.04           # the toss leaves the hand (not on a substep boundary)
@@ -82,7 +81,6 @@ TOSS_SIDE = 0.2         # volleyball: the serve is held/tossed this far toward t
 REST_U = 0.5            # fatigue: running above this share of top speed tires, below it recovers
 TIRE_UP = 15.0          # ... seconds of flat-out sprinting from fresh to fully tired
 TIRE_DOWN = 20.0        # ... seconds standing from fully tired to fresh
-OBS_TRAITS = True       # observe(traits=True): + own body, teammates' and opponents' heights
 
 # phases: SET = kick-off or serve about to happen, PLAY, OVER = point/goal/half decided
 SET, PLAY, OVER = 0, 1, 2
@@ -134,7 +132,7 @@ class State(NamedTuple):
     rim_hit: jax.Array        # the rim was touched since the last control: the shot clock is off
     bb_hold: jax.Array        # the holder holds the ball (False: dribbling)
     ot_base: jax.Array        # (2,) score when overtime began
-    body: jax.Array           # (P, traits.DIM) height, arm span, hand (+1 right, -1 left, 0 none), ..., fatigue
+    body: jax.Array           # (P, traits.DIM) height, arm span, hand (+1 right, -1 left, 0 none), ..., fatigue, agility
     p_tired: jax.Array        # (P,) tiredness 0..1: top speed drops by fatigue x tiredness
 
 
@@ -182,10 +180,6 @@ def inside_arc(sp: TeamSport, xy):
 def point_value(sp: TeamSport, st: State):
     """Points the decided point/goal is worth (basketball: 2 from behind the arc)."""
     return jnp.where(st.reason == R_TWO, 2, 1)
-
-
-def obs_dim(sp: TeamSport, traits: bool = False):
-    return 9 + 12 + 6 * (n_players(sp) - 1) + N_GAME + ((3 + n_players(sp) - 1) if traits else 0)
 
 
 def scale(body):
@@ -495,7 +489,7 @@ def _tire(sp: TeamSport, st: State, vcap):
     u = jnp.linalg.norm(st.p_vel, axis=1) / sp.p_vmax
     rate = jnp.where(u > REST_U, (u - REST_U) / (1.0 - REST_U) / TIRE_UP, -(REST_U - u) / REST_U / TIRE_DOWN)
     tired = jnp.clip(st.p_tired + rate * DT, 0.0, 1.0)
-    return vcap * (1.0 - st.body[:, 5] * st.p_tired), tired
+    return vcap * st.body[:, 6] * (1.0 - st.body[:, 5] * st.p_tired), tired
 
 
 def _move(sp: TeamSport, st: State, act, vcap, m, grounded, setp):
@@ -506,7 +500,7 @@ def _move(sp: TeamSport, st: State, act, vcap, m, grounded, setp):
     des = des / jnp.maximum(nd, 1.0) * vcap[:, None] * m[:, None]
     dv = des - st.p_vel
     dvn = jnp.linalg.norm(dv, axis=1, keepdims=True)
-    dv = dv * jnp.minimum(1.0, sp.p_amax * DT / (dvn + 1e-9))
+    dv = dv * jnp.minimum(1.0, sp.p_amax * st.body[:, 6:7] * DT / (dvn + 1e-9))
     p_vel = jnp.where(grounded[:, None], st.p_vel + dv, st.p_vel)      # no steering in the air
     p_vel = jnp.where(setp, 0.0, p_vel)
     p_pos = st.p_pos + p_vel * DT
@@ -1100,88 +1094,3 @@ def step(sp: TeamSport, st: State, act, collect_frames: bool = False):
     agg = Events(*[(x.any(0) if x.dtype == bool else x.max(0)) for x in evs])
     st = _update_pred(sp, st)
     return st, agg, (frames, evs) if collect_frames else None
-
-
-def rewards(sp: TeamSport, st: State, ev: Events):
-    """Zero-sum team reward (+1/-1 for every player of the team) for a goal or a point
-    (basketball: +-2 for a 2-pointer)."""
-    w = st.winner
-    r0 = jnp.where(w == 0, 1.0, jnp.where(w == 1, -1.0, 0.0)) * point_value(sp, st)
-    r = jnp.where(teams(sp) == 0, r0, -r0)
-    return jnp.where(ev.point_end, r, 0.0)
-
-
-# ---------------------------------------------------------------------------
-# observations
-
-def observe(sp: TeamSport, st: State, traits: bool = False):
-    """(2N, obs_dim(sp, traits)) observations, each in the player's team frame (attacking +x).
-
-    Layout: self (9), ball (12), teammates then opponents (6 each, each group sorted by
-    distance to this player, so the order of player indices does not matter), game (10).
-      self: position / half, velocity / vmax, height, [time since its last touch (<= 1 s),
-            tackle or (basketball) steal/block cool-down, keeper flag, vertical speed / 3]
-      ball: position / (half, half, 5 m), velocity / 20, offset from this player / half,
-            prediction (soccer: where in 1 s; else the next floor contact x, y / half, s / 3)
-      each other player: offset / half, velocity / vmax, height, keeper flag
-    Basketball: the frame is the world frame for both teams (one basket, at (basket_x, 0)),
-    the keeper flag is "has the ball", and the game block is: restart pending, our ball, I have
-    it, point over, shot clock / 12, we must clear, they must clear, game clock / 600, score
-    difference / 10 (clipped to +-1), a shot is in the air.
-    With traits, appended: own (height - H_REF) / 0.1, (span - H_REF) / 0.1, hand, then the
-    teammates' and the opponents' (height - H_REF) / 0.1 in the same distance order as their
-    blocks; volleyball's ball offset is then from this player's own reach centre."""
-    N, P = sp.n, n_players(sp)
-    L = sp.half
-    team = teams(sp)
-    keeper = keeper_mask(sp).astype(jnp.float32)
-    if sp.kind == "basketball":
-        keeper = (jnp.arange(P) == st.holder).astype(jnp.float32)
-    lt_team = jnp.where(st.last_touch >= 0, team[jnp.clip(st.last_touch, 0)], -1)
-    out = []
-    for i in range(P):
-        T = i // N
-        mm = mirror(sp)[T]
-        f2, f3 = jnp.array([mm, mm]), jnp.array([mm, mm, 1.0])
-        pos, vel = st.p_pos * f2, st.p_vel * f2
-        me = pos[i]
-        b = st.ball_pos * f3
-        rz = sp.reach_z * scale(st.body)[i] if traits else sp.reach_z
-        rel = b - jnp.array([me[0], me[1], (rz if sp.kind == "volleyball" else 0.0) + st.p_z[i]])
-        ht = (st.body[:, 0] - tr.H_REF) / 0.1
-
-        def order(js):
-            js = jnp.array(js, jnp.int32)
-            return js[jnp.argsort(jnp.linalg.norm(pos[js] - me, axis=1))]
-
-        def group(js):
-            return jnp.concatenate([(pos[js] - me) / L, vel[js] / sp.p_vmax, st.p_z[js][:, None],
-                                    keeper[js][:, None]], axis=1).ravel()
-
-        mates = order([j for j in range(T * N, T * N + N) if j != i])
-        opps = order(list(range((1 - T) * N, (1 - T) * N + N)))
-        mine = lt_team == T
-        if sp.kind == "soccer":
-            game = [st.phase == SET, st.kick_team == T, st.phase == OVER, st.holder == i,
-                    (st.holder >= 0) & (team[jnp.clip(st.holder, 0)] == T),
-                    (st.holder >= 0) & (team[jnp.clip(st.holder, 0)] != T),
-                    st.clock / (2 * sp.half_len), st.half, jnp.clip(st.goals[T] - st.goals[1 - T], -3, 3) / 3.0, mine]
-        elif sp.kind == "basketball":
-            ours = st.poss == T
-            game = [st.phase == SET, ours, st.holder == i, st.phase == OVER, st.shot_clock / sp.shot_clock,
-                    st.clear & ours, st.clear & (st.poss == 1 - T), st.clock / sp.game_len,
-                    jnp.clip(st.goals[T] - st.goals[1 - T], -10, 10) / 10.0, st.shot_live]
-        else:
-            game = [st.phase == SET, st.kick_team == T, st.server == i, st.phase == OVER,
-                    jnp.where(mine, st.touches, 0) / 3.0, st.last_touch == i, (lt_team >= 0) & ~mine,
-                    st.block_last, b[0] < 0, st.is_serve]
-        out.append(jnp.concatenate([
-            me / L, vel[i] / sp.p_vmax, st.p_z[i:i + 1],
-            jnp.stack([jnp.minimum(st.p_touch[i], 1.0), st.p_recover[i], keeper[i], st.p_vz[i] / 3.0]),
-            b / jnp.array([L, L, 5.0]), st.ball_vel * f3 / 20.0, rel / L,
-            st.pred[:2] * f2 / L, jnp.minimum(st.pred[2:3], 3.0) / 3.0,
-            group(mates), group(opps),
-            jnp.stack([jnp.asarray(g, jnp.float32) for g in game]),
-            *([ht[i:i + 1], (st.body[i, 1:2] - tr.H_REF) / 0.1, st.body[i, 2:3], ht[mates], ht[opps]] if traits else []),
-        ]))
-    return jnp.stack(out)

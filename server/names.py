@@ -1,17 +1,22 @@
-"""Names for team-sport tournaments: a team is a club, and its players are people.
-
-A team's place comes from its bloodline's founder and its mascot from the team itself, so a
-family reads "Krairstou Comets", "Krairstou Herons", ... Each of its players has their own
-name. All are derived from ids, so they never change and need nothing stored.
+"""Made-up names, derived from ids so they never change and need nothing stored: players are
+people ("Krairstou Benva"), and a team is a club ("Krairstou Comets") with a roster of people.
 """
 import numpy as np
 
-from train.evolve import player_name
+_ON = ["b", "c", "d", "f", "g", "h", "j", "k", "l", "m", "n", "p", "r", "s", "t", "v", "z", "br", "kr", "st"]
+_NU = ["a", "e", "i", "o", "u", "ai", "ei", "ou"]
+_CO = ["", "n", "r", "s", "l", "x", "th"]
 
 MASCOTS = ["Comets", "Herons", "Foxes", "Owls", "Otters", "Falcons", "Tigers", "Wolves", "Bears", "Hawks",
            "Ravens", "Sharks", "Rockets", "Rams", "Bisons", "Pumas", "Vipers", "Hornets", "Eagles", "Cranes",
            "Badgers", "Stags", "Gulls", "Orcas", "Mustangs", "Jaguars", "Panthers", "Lynxes", "Coyotes", "Kites",
            "Pelicans", "Marlins", "Wasps", "Yaks", "Geckos", "Ibises", "Moles", "Beavers", "Swifts", "Bulls"]
+
+
+def player_name(pid: int) -> str:
+    r = np.random.default_rng(pid + 7919)
+    syl = lambda: _ON[r.integers(len(_ON))] + _NU[r.integers(len(_NU))] + _CO[r.integers(len(_CO))]
+    return (syl() + syl()).capitalize() + " " + (syl() + _ON[r.integers(len(_ON))] + _NU[r.integers(len(_NU))]).capitalize()
 
 
 def place(root: int) -> str:
@@ -26,8 +31,3 @@ def team_name(team_id: int, root: int) -> str:
 def roster(team_id: int, n: int) -> list:
     """The team's n players' own names (seeded apart from racket players' names)."""
     return [player_name(1_000_003 + team_id * 8 + j) for j in range(n)]
-
-
-def name_teams(players: list, n: int) -> list:
-    """Season player rows of a team sport, renamed as clubs with rosters (the files are left as they are)."""
-    return [{**p, "name": team_name(p["id"], p.get("lineage", p["id"])), "roster": roster(p["id"], n)} for p in players]

@@ -50,3 +50,35 @@ def test_tennis_tiebreak_serve_rotation_and_set():
     for _ in range(7):
         s.point(0)
     assert s.sets == [1, 0] and not s.tiebreak
+
+
+def test_short_matches_are_one_game_one_short_set_or_one_set():
+    from sim.scoring import make_score
+
+    for sport, points in (("table_tennis", 11), ("badminton", 21)):
+        s = make_score(sport, short=True)
+        for _ in range(points):
+            s.point(0)
+        assert s.winner == 0, sport
+    t = make_score("tennis", short=True)
+    for _ in range(4 * 4):                   # four love games
+        t.point(0)
+    assert t.winner == 0 and t.sets == [1, 0]
+    v = make_score("volleyball", short=True)
+    for _ in range(15):
+        v.point(1)
+    assert v.winner == 1, "one set, to 15"
+
+
+def test_a_drawn_short_soccer_match_is_decided_by_the_next_goal():
+    from sim.scoring import make_score
+
+    s = make_score("soccer_3v3", short=True)
+    s.point(0, "goal")
+    s.point(1, "goal")
+    s.point(2, "half_time")
+    s.point(2, "full_time")
+    assert s.winner is None and s.display()["ot"]
+    s.point(2, "half_time")
+    s.point(1, "goal")
+    assert s.winner == 1

@@ -145,7 +145,7 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     # who gets to the free ball first (keepers only inside their own area)
     traj = jnp.concatenate([ball[None], te.fly(sp, ball, bvel, 40, PLAN_DT)])
     ts = jnp.arange(traj.shape[0]) * PLAN_DT
-    vmax = sp.p_vmax * jnp.where(st.p_recover > 0, sp.tackle_speed, 1.0)
+    vmax = sp.p_vmax * st.body[:, 6] * jnp.where(st.p_recover > 0, sp.tackle_speed, 1.0)
     gap = jnp.linalg.norm(traj[None, :, :2] - pos[:, None], axis=-1) - 0.5
     ok = (gap <= vmax[:, None] * ts[None]) & (traj[None, :, 2] < 1.6)
     k_int = jnp.argmax(ok, axis=1)
@@ -666,7 +666,7 @@ def basketball_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     traj = jnp.concatenate([ball[None], te.fly(sp, ball, bvel, 40, PLAN_DT)])
     ts = jnp.arange(traj.shape[0]) * PLAN_DT
     gap = jnp.linalg.norm(traj[None, :, :2] - pos[:, None], axis=-1) - 0.45
-    ok = ((gap <= sp.p_vmax * ts[None]) & (traj[None, :, 2] > 0.3)
+    ok = ((gap <= sp.p_vmax * st.body[:, 6:7] * ts[None]) & (traj[None, :, 2] > 0.3)
           & (traj[None, :, 2] < 2.3 + sp.catch_top * (hs[:, None] - 1.0)))
     t_int = jnp.where(ok.any(1), ts[jnp.argmax(ok, axis=1)], 9.0)
     t_int = t_int + jnp.where(st.p_touch < sp.touch_cool, 9.0, 0.0)       # not the passer

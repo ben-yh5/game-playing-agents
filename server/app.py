@@ -4,23 +4,24 @@ Run:  uv run python -m server.app        (ws://localhost:8777)
 
 Protocol (JSON messages):
   server -> hello   {sports: {name: constants}, frame_dt}
-  client -> match   {sport, agents: [id, id]}         start a new match
-  server -> match   {..., names, styles (in words), bodies}
+  client -> match   {sport, agents?: [id, id]}        start a short match (no agents: an even pair)
+  server -> match   {..., names, styles (in words), bodies, bots, ratings}
   client -> pull    {n}                               ask for the next n frames
   server -> frames  {frames: [...], events: [...]}
 
 A frame is {t, b: ball xyz, bv: ball velocity, bs: spin, ph: phase,
             p: [[x, y, z, vx, vy, swing], [...]]} in the sim frame (z up, net at x=0).
-  client -> watch_runs {}                             tournaments: runs, then runs_delta every 2 s
-  client -> start_run  {spec: {name, sport, seasons, settings...}} new tournament
-  client -> continue_run {spec: {name, seasons, settings...}} / stop_run {name}
-  client -> season {name, season}                     one season's standings and stats
-  client -> delete_run {name}                         delete a paused tournament for good
 
-Agent ids: "scripted" (the baseline bot), "evo/<run>/<season>/<player id>" for a player
-of a style tournament, or "custom/<id>" for a player made on the site (racket sports).
-  client -> players {}                                players made on the site
-  client -> save_player {player} / delete_player {id} then players {players} goes to every viewer
+Agent ids: "scripted" (the baseline bot), "rand/<sport>/<seed>" for a random bot or
+"custom/<id>" for one made on the site (server/bots.py).
+  client -> bots {}                                   bots made on the site
+  client -> save_bot {bot} / delete_bot {id}          then bots {bots} goes to every viewer
+  client -> bot {id, sport}                           any bot in full (to edit a copy of it)
+  client -> tournaments {sport}                       the sport's tournaments, newest first
+  client -> start_tournament {sport, entrants: [id]}  16 bots: these, then random ones
+  client -> tournament {id}                           one in full; tournament {t} goes to every
+                                                      viewer whenever one changes
+  client -> replay {id, round, match}                 watch a tournament match (then pull)
 
 Team sports (soccer_3v3, volleyball, basketball; their constants carry "kind" and "n"):
 the match agents are one id per team, the match message adds bodies ([[height, span, hand],
@@ -33,6 +34,8 @@ through the net).
 """
 import asyncio
 import json
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 from functools import partial
 from pathlib import Path
 
@@ -47,15 +50,12 @@ import websockets
 from sim import env, scripted, traits, team_env, team_scripted
 from sim.scoring import make_score
 from sim.sports import SPORTS
-from server import custom, runs as runlib
-from server.names import roster
+from server import bots as B, custom, pool, tournament
 from sim.team_sports import TEAM_SPORTS
-from train import evolve, league, tactics
 
 RUNS = Path(__file__).resolve().parent.parent / "runs"
 POST_POINT = 1.6      # seconds to keep simulating after a point before the next serve
 POST_MATCH = 4.0
-BUILTIN = ["scripted"]
 
 
 # how a style reads in words: (low end, high end) per trait; others read "low/high <trait>"
@@ -78,29 +78,9 @@ def style_words(names, style, k=3):
     return ", ".join(words) or "all-rounder"
 
 
-def parse_player(aid, sport):
-    """'evo/<run>/<season>/<id>' -> (run, season, id), checked against a style tournament of this sport."""
-    parts = aid.split("/")
-    if len(parts) != 4 or parts[0] != "evo" or not runlib.NAME_RE.match(parts[1]):
-        raise ValueError(f"unknown player {aid}")
-    cfg = json.loads((RUNS / parts[1] / "config.json").read_text())
-    if cfg.get("engine") not in ("style", "tactics"):
-        raise ValueError(f"{parts[1]} is an old neural-network tournament; its players can't be watched any more")
-    if cfg["sport"] != sport:
-        raise ValueError(f"{aid} plays a different sport")
-    return parts[1], int(parts[2]), int(parts[3])
-
-
-def player_label(aid):
-    """How a player is shown: 'Name · #3 in season 12' (the bot is the baseline bot)."""
-    if aid == "scripted":
-        return "Baseline bot"
-    if aid.startswith("custom/"):
-        p = custom.get(RUNS, aid[7:])
-        return f"{p['name']} · {p['age']}"
-    _, run, season, pid = aid.split("/")
-    p = next((p for p in runlib.evo_season(RUNS / run, int(season))["players"] if p["id"] == int(pid)), None)
-    return f"{p['name']} · #{p['rank']} in season {season}" if p else f"player {pid}"
+def player_label(bot):
+    """How a player is shown: 'Name · age', a team by its name (None is the baseline bot)."""
+    return "Baseline bot" if bot is None else B.label(bot)
 
 
 class SportSim:
@@ -112,12 +92,6 @@ class SportSim:
         self.start = jax.jit(lambda st, server, side: env._update_pred(sp, env.start_point(sp, st, server, side)))
         self.scripted = [jax.jit(partial(scripted.action, sp, i=i)) for i in (0, 1)]
         self.styled = [jax.jit(lambda st, key, style, i=i: scripted.action(sp, st, i, key, style)) for i in (0, 1)]
-        if sp.name in scripted.TACTICS:
-            self.plan = jax.jit(lambda st, params, key, i: tactics.choose(params, tactics.observe(sp, st)[i], key, tactics.NOISE[sp.name]),
-                                static_argnums=3)
-            self.hold = jax.jit(lambda st, plans: tactics.hold(st, plans, tactics.deciding(st)))
-            self.tactic = [jax.jit(lambda st, key, i=i: scripted.action(sp, st, i, key, tactic=st.tactic[i]))
-                           for i in (0, 1)]
         self.predict = jax.jit(partial(env.predict_landing, sp))
 
 
@@ -189,28 +163,28 @@ class Session:
         self.key = jax.random.PRNGKey(seed)
         self.agent_ids = agent_ids
         self.rng = np.random.default_rng()
-        self.agents = [self._load(a) for a in agent_ids]
+        self.bots = [None if a == "scripted" else B.resolve(RUNS, a, sport) for a in agent_ids]
+        self.agents = [self._load(b) for b in self.bots]
         self.bodies = [a[2] for a in self.agents]
         self.styles = [style_words(scripted.STYLE, a[1]) if a[0] == "style" else None for a in self.agents]
-        self.names = [player_label(a) for a in agent_ids]
+        self.names = [player_label(b) for b in self.bots]
         self.clock = 0.0
         self._new_match()
 
-    def _load(self, aid):
-        """(kind, style, body): the baseline bot (with a random human body) or a tournament player."""
-        if aid == "scripted":
+    def _load(self, bot):
+        """(kind, style, body): the baseline bot (with a random human body) or a bot."""
+        if bot is None:
             return ("scripted", None, traits.sample(self.rng, 1)[0].tolist())
-        if aid.startswith("custom/"):
-            p = custom.get(RUNS, aid[7:])
-            return ("style", custom.style(p), custom.body(p))
-        run, season, pid = parse_player(aid, self.sp.name)
-        body = evolve.load_body(RUNS / run, season, pid)[0].tolist()
-        if json.loads((RUNS / run / "config.json").read_text())["engine"] == "tactics":
-            return ("tactics", league.load_player(RUNS / run, season, pid), body)
-        return ("style", evolve.load_player(RUNS / run, season, pid)["s"], body)
+        return ("style", B.style(bot, self.sp.name), B.bodies(bot)[0].tolist())
+
+    def match_info(self):
+        """What the viewer needs to show this match (the match message, less its type)."""
+        return {"sport": self.sp.name, "agents": self.agent_ids, "score": self.score.display(),
+                "bodies": getattr(self, "bodies", None), "names": self.names, "styles": self.styles,
+                "rosters": getattr(self, "rosters", None), "bots": self.bots}
 
     def _new_match(self):
-        self.score = make_score(self.sp.name)
+        self.score = make_score(self.sp.name, short=True)
         self.key, k = jax.random.split(self.key)
         self.st = env.init_state(self.sp, k, server=self.score.server, side=self.score.side)
         self.st = env.with_bodies(self.st, self.bodies)
@@ -227,20 +201,12 @@ class Session:
         self.key, k = jax.random.split(self.key)
         over = int(self.st.phase) == env.OVER
         acts = []
-        if not over and any(a[0] == "tactics" for a in self.agents):
-            plans = self.st.tactic
-            for i, (kind, params, _) in enumerate(self.agents):
-                if kind == "tactics":
-                    plans = plans.at[i].set(self.sim.plan(self.st, params, jax.random.fold_in(k, 10 + i), i))
-            self.st = self.sim.hold(self.st, plans)
         for i, (kind, style, _) in enumerate(self.agents):
             ki = jax.random.fold_in(k, i)
             if over:
                 a = jnp.zeros(env.ACT_DIM).at[3].set(-1.0)
             elif kind == "scripted":
                 a = self.sim.scripted[i](self.st, key=ki)
-            elif kind == "tactics":
-                a = self.sim.tactic[i](self.st, ki)
             else:
                 a = self.sim.styled[i](self.st, ki, style)
             acts.append(a)
@@ -385,32 +351,25 @@ class TeamSession:
         self.sp = self.sim.sp
         self.key = jax.random.PRNGKey(seed)
         self.agent_ids = agent_ids
-        self.team_style = {}            # tournament team -> its style
-        # every player has a body: a tournament team's from its season file, the others sampled
-        # from the adult population with this match's seed (team 0's players first)
+        self.bots = [None if a == "scripted" else B.resolve(RUNS, a, sport) for a in agent_ids]
+        self.team_style = {t: B.style(b, sport) for t, b in enumerate(self.bots) if b is not None}
+        # every player has a body: a bot's own, the baseline bot's sampled from the adult population
         rng = np.random.default_rng(seed)
-        team_bodies = []
-        for t, a in enumerate(agent_ids):
-            if a.startswith("custom/"):
-                raise ValueError("players made on the site play racket sports only")
-            if a == "scripted":
-                team_bodies.append(traits.sample(rng, self.sp.n))
-            else:
-                run, season, pid = parse_player(a, sport)
-                self.team_style[t] = evolve.load_player(RUNS / run, season, pid)["s"]
-                team_bodies.append(evolve.load_body(RUNS / run, season, pid, self.sp.n))
-        self.body = np.concatenate(team_bodies).astype(np.float32)
-        names = team_scripted.STYLES[self.sp.kind] if self.team_style else ()
+        self.body = np.concatenate([traits.sample(rng, self.sp.n) if b is None else B.bodies(b)
+                                    for b in self.bots]).astype(np.float32)
+        names = team_scripted.STYLES[self.sp.kind]
         self.styles = [style_words(names, self.team_style[t]) if t in self.team_style else None for t in (0, 1)]
-        self.names = [player_label(a) for a in agent_ids]
+        self.names = [player_label(b) for b in self.bots]
         # each team's players by name (the baseline bot's are just numbered)
-        self.rosters = [roster(int(a.split("/")[3]), self.sp.n) if a != "scripted" else None for a in agent_ids]
+        self.rosters = [[p["name"] for p in b["players"]] if b is not None else None for b in self.bots]
         self.bodies = [_r(b) for b in self.body]
         self.clock = 0.0
         self._new_match()
 
+    match_info = Session.match_info
+
     def _new_match(self):
-        self.score = make_score(self.sp.name)
+        self.score = make_score(self.sp.name, short=True)
         self.key, k = jax.random.split(self.key)
         self.st = self.sim.bodies(self.sim.init(k), self.body)
         self.wait = 0.0
@@ -527,13 +486,94 @@ class TeamSession:
         return frames, events
 
 
+class Replay:
+    """A saved tournament match, served like a live one."""
+
+    def __init__(self, data):
+        self.data = data
+        self.i = 0
+
+    def match_info(self):
+        return {k: v for k, v in self.data.items() if k not in ("frames", "events")}
+
+    def advance(self, n):
+        fr = self.data["frames"][self.i:self.i + n]
+        lo = self.data["frames"][self.i - 1]["t"] if self.i else -1.0
+        self.i += len(fr)
+        hi = fr[-1]["t"] if fr else lo
+        return fr, [e for e in self.data["events"] if lo < e["t"] <= hi]
+
+
+def even_pair(sport, rng=np.random):
+    """Two random bots of about the same rating (from the sport's pool)."""
+    p = pool.load(sport)
+    if len(p) < 2:
+        return [f"rand/{sport}/{rng.randint(1, 10**9)}" for _ in range(2)], [None, None]
+    i = rng.randint(len(p))
+    j = min(max(i + rng.choice([-3, -2, -1, 1, 2, 3]), 0), len(p) - 1)
+    j = j if j != i else (i + 1 if i + 1 < len(p) else i - 1)
+    return [p[i]["id"], p[j]["id"]], [p[i]["rating"], p[j]["rating"]]
+
+
+VIEWERS = set()
+EXEC = None           # worker processes for tournament matches (started on the first tournament)
+WORKERS = 8
+
+
+def send_all(o):
+    websockets.broadcast(VIEWERS, json.dumps(o))
+
+
+async def run_tournament(t):
+    """Play a tournament's remaining rounds, each round's matches at once; tell every viewer as
+    matches finish."""
+    global EXEC
+    if EXEC is None:
+        EXEC = ProcessPoolExecutor(WORKERS, mp_context=multiprocessing.get_context("spawn"))
+    loop = asyncio.get_running_loop()
+    for r, ms in enumerate(t["rounds"]):
+        todo = [j for j, m in enumerate(ms) if m["winner"] is None]
+        if not todo:
+            continue
+        for j in todo:
+            ms[j]["status"] = "playing"
+        tournament.save(RUNS, t)
+        send_all({"type": "tournament", "t": t})
+
+        async def one(j):
+            res = await loop.run_in_executor(EXEC, tournament.play, str(RUNS), t["sport"], ms[j]["ab"], ms[j]["seed"],
+                                             str(tournament.replay_path(RUNS, t["id"], r, j)))
+            return j, res
+        for fut in asyncio.as_completed([one(j) for j in todo]):
+            try:
+                j, res = await fut
+            except Exception as e:          # a broken match stops the tournament where it is
+                t["status"] = "failed"
+                t["error"] = f"{type(e).__name__}: {e}"
+                tournament.save(RUNS, t)
+                send_all({"type": "tournament", "t": t})
+                raise
+            ms[j].update(winner=res["winner"], score=res["score"], status="done")
+            tournament.save(RUNS, t)
+            send_all({"type": "tournament", "t": t})
+        tournament.advance(t, r)
+    tournament.save(RUNS, t)
+    send_all({"type": "tournament", "t": t})
+
+
 VIEWERS = set()
 
 
 async def handle(ws):
     VIEWERS.add(ws)
+    try:
+        await serve(ws)
+    finally:
+        VIEWERS.discard(ws)
+
+
+async def serve(ws):
     session = None
-    watcher = None
     await ws.send(json.dumps({
         "type": "hello",
         "sports": {k: v._asdict() for k, v in {**SPORTS, **TEAM_SPORTS}.items()},
@@ -544,65 +584,55 @@ async def handle(ws):
         kind = msg.get("type")
         try:
             if kind == "match":
-                make = TeamSession if msg["sport"] in TEAM_SPORTS else Session
-                session = make(msg["sport"], msg["agents"], seed=int(msg.get("seed", 0)))
-                await ws.send(json.dumps({"type": "match", "sport": msg["sport"], "agents": msg["agents"],
-                                          "score": session.score.display(),
-                                          "bodies": getattr(session, "bodies", None), "names": session.names,
-                                          "styles": session.styles, "rosters": getattr(session, "rosters", None)}))
+                sport = msg["sport"]
+                agents, ratings = (msg["agents"], [None, None]) if msg.get("agents") else even_pair(sport)
+                make = TeamSession if sport in TEAM_SPORTS else Session
+                session = make(sport, agents, seed=int(msg.get("seed", np.random.randint(2**31))))
+                await ws.send(json.dumps({"type": "match", **session.match_info(), "ratings": ratings}))
             elif kind == "pull" and session is not None:
                 frames, events = session.advance(int(msg.get("n", 60)))
                 await ws.send(json.dumps({"type": "frames", "frames": frames, "events": events}))
-            elif kind == "watch_runs":
-                # follow runs live: full list once, then new rows and status changes every 2 s
-                if watcher is None:
-                    watcher = asyncio.create_task(follow_runs(ws))
-            elif kind == "start_run":
-                name = runlib.start_run(msg.get("spec", {}))
-                await ws.send(json.dumps({"type": "run_started", "name": name}))
-            elif kind == "season":
-                data = runlib.season_detail(str(msg.get("name", "")), int(msg.get("season", 0)))
-                await ws.send(json.dumps({"type": "season", "name": msg["name"], "season": data["season"], "data": data}))
-            elif kind == "continue_run":
-                name = runlib.continue_run(msg.get("spec", {}))
-                await ws.send(json.dumps({"type": "run_started", "name": name}))
-            elif kind == "delete_run":
-                runlib.delete_run(str(msg.get("name", "")))
-                await ws.send(json.dumps({"type": "run_deleted", "name": msg.get("name")}))
-            elif kind == "players":
-                await ws.send(json.dumps({"type": "players", "players": custom.all_players(RUNS)}))
-            elif kind in ("save_player", "delete_player"):
-                if kind == "save_player":
-                    p = custom.save(RUNS, msg.get("player", {}))
-                    await ws.send(json.dumps({"type": "player_saved", "player": p}))
+            elif kind == "replay":
+                tid, r, j = str(msg["id"]), int(msg["round"]), int(msg["match"])
+                session = Replay(tournament.load_replay(tournament.replay_path(RUNS, tid, r, j)))
+                m = tournament.load(RUNS, tid)
+                await ws.send(json.dumps({"type": "match", **session.match_info(), "ratings": [None, None],
+                                          "replay": {"id": tid, "round": r, "match": j,
+                                                     "stage": m["round_names"][r]}}))
+            elif kind == "bots":
+                await ws.send(json.dumps({"type": "bots", "bots": custom.all_bots(RUNS)}))
+            elif kind == "bot":
+                await ws.send(json.dumps({"type": "bot", "bot": B.resolve(RUNS, str(msg["id"]), msg["sport"])}))
+            elif kind in ("save_bot", "delete_bot"):
+                if kind == "save_bot":
+                    b = custom.save(RUNS, msg.get("bot", {}))
+                    await ws.send(json.dumps({"type": "bot_saved", "bot": b}))
                 else:
                     custom.delete(RUNS, str(msg.get("id", "")))
-                websockets.broadcast(VIEWERS, json.dumps({"type": "players", "players": custom.all_players(RUNS)}))
-            elif kind == "stop_run":
-                n = runlib.stop_run(str(msg.get("name", "")))
-                await ws.send(json.dumps({"type": "run_stopped", "name": msg.get("name"), "processes": n}))
+                send_all({"type": "bots", "bots": custom.all_bots(RUNS)})
+            elif kind == "tournaments":
+                await ws.send(json.dumps({"type": "tournaments", "sport": msg["sport"],
+                                          "list": tournament.listing(RUNS, msg["sport"])}))
+            elif kind == "tournament":
+                await ws.send(json.dumps({"type": "tournament", "t": tournament.load(RUNS, str(msg["id"]))}))
+            elif kind == "start_tournament":
+                t = tournament.new(RUNS, msg["sport"], [str(x) for x in msg.get("entrants", [])])
+                send_all({"type": "tournament", "t": t})
+                asyncio.create_task(run_tournament(t))
         except ValueError as e:         # bad request from the dashboard: report it, keep the socket
             await ws.send(json.dumps({"type": "error", "message": str(e)}))
         except Exception as e:          # report to the viewer instead of dropping the socket
             await ws.send(json.dumps({"type": "error", "message": f"{type(e).__name__}: {e}"}))
             raise
-    VIEWERS.discard(ws)
-    if watcher is not None:
-        watcher.cancel()
-
-
-async def follow_runs(ws):
-    seen = {}
-    while True:
-        changes = await asyncio.to_thread(runlib.deltas, seen)
-        if changes:
-            await ws.send(json.dumps({"type": "runs_delta", "runs": changes}))
-        await asyncio.sleep(2.0)
 
 
 async def main(host="localhost", port=8777):
     async with websockets.serve(handle, host, port, max_size=2**24):
         print(f"sim server on ws://{host}:{port}")
+        for f in (RUNS / "tournaments").glob("*/state.json"):        # finish any cut short by a restart
+            t = json.loads(f.read_text())
+            if t["status"] == "playing":
+                asyncio.create_task(run_tournament(t))
         await asyncio.Future()
 
 

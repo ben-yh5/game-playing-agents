@@ -95,30 +95,6 @@ def test_player_one_hits_back_toward_player_zero():
     assert bool(ev.hit[1]) and float(st.ball_vel[0]) < 0
 
 
-def rotate(st):
-    """The same situation seen from the other end: rotate 180 degrees and swap players."""
-    flip = jnp.array([-1.0, -1.0, 1.0])
-    sw = lambda a: a[::-1]
-    other = lambda i: jnp.where(i >= 0, 1 - i, i)
-    return st._replace(
-        ball_pos=st.ball_pos * flip, ball_vel=st.ball_vel * flip, ball_spin=st.ball_spin * flip,
-        p_pos=-sw(st.p_pos), p_vel=-sw(st.p_vel), p_z=sw(st.p_z), p_vz=sw(st.p_vz),
-        last_hitter=other(st.last_hitter), server=other(st.server),
-        pred=st.pred * flip,
-    )
-
-
-@pytest.mark.parametrize("sp", [B, T])
-def test_observations_are_symmetric(sp):
-    st = rally_state(sp, [2.0, 1.0, 1.7], [-12, 3, 5], hitter=1, spin=(10, -40, 3))
-    st = st._replace(p_pos=jnp.array([[-3.0, 0.5], [4.0, -1.0]]),
-                     p_vel=jnp.array([[1.0, -0.5], [-2.0, 0.3]]), p_z=jnp.array([0.2, 0.0]))
-    st = env._update_pred(sp, st)
-    o, o_rot = env.observe(sp, st), env.observe(sp, rotate(st))
-    np.testing.assert_allclose(o[0], o_rot[1], atol=1e-5)
-    np.testing.assert_allclose(o[1], o_rot[0], atol=1e-5)
-
-
 def test_a_player_reacts_late_to_a_new_shot_then_sees_the_real_ball():
     from sim import traits as tr
     body = np.array([tr.DEFAULT, tr.DEFAULT])

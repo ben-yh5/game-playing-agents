@@ -6,4 +6,3 @@ node_modules/
 viewer/dist/
 .DS_Store
 .claude/worktrees/
-CODE_VERSION

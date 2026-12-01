@@ -7,8 +7,7 @@ from sim import env
 from sim.scoring import TableTennisScore
 from sim.sports import TABLE_TENNIS as P
 from tests.test_physics import fly, landing
-from tests.test_rules import IDLE, any_ev, play, rally_state, rotate
-from train import ppo
+from tests.test_rules import IDLE, any_ev, play, rally_state
 
 SWING = IDLE.at[:, 3].set(1.0)
 TOP = P.table_z + P.ball_r          # ball centre height when it touches the table
@@ -193,21 +192,3 @@ def test_first_server_alternates_by_game_and_match_is_best_of_five():
     assert s.games == [3, 1] and s.winner == 0
     s.point(1)
     assert s.games == [3, 1], "no points after the match is over"
-
-
-def test_observations_are_symmetric():
-    st = rally_state(P, [0.8, 0.3, 0.95], [-6, 1, 1], hitter=1, spin=(10, -300, 3))
-    st = st._replace(p_pos=jnp.array([[-1.8, 0.2], [2.0, -0.4]]), p_vel=jnp.array([[1.0, -0.5], [-0.4, 0.3]]),
-                     is_serve=jnp.array(True), bounces=jnp.int32(1))
-    st = env._update_pred(P, st)
-    o, o_rot = env.observe(P, st), env.observe(P, rotate(st))
-    np.testing.assert_allclose(o[0], o_rot[1], atol=1e-5)
-    np.testing.assert_allclose(o[1], o_rot[0], atol=1e-5)
-
-
-def test_tiny_train_loop_runs(tmp_path):
-    cfg = ppo.Config(sport="table_tennis", num_envs=16, rollout_len=8, updates=2, groups=4, minibatches=2,
-                     epochs=1, snapshot_every=1, eval_every=2, eval_envs=4, eval_steps=4)
-    params, run_dir = ppo.train(cfg, run_dir=tmp_path / "run", log=lambda *_: None)
-    assert (run_dir / "ckpt_000002.npz").exists()
-    assert all(np.isfinite(np.asarray(x)).all() for x in jax.tree_util.tree_leaves(params))

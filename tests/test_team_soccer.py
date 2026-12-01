@@ -242,7 +242,5 @@ def test_env_vmaps(sp):
     st = jax.vmap(lambda k: te.init_state(sp, k))(keys)
     act = jnp.zeros((3, te.n_players(sp), te.ACT_DIM))
     st, ev, _ = jax.vmap(lambda s, a: te.step(sp, s, a))(st, act)
-    obs = jax.vmap(lambda s: te.observe(sp, s))(st)
-    assert obs.shape == (3, te.n_players(sp), te.obs_dim(sp))
     assert ev.touch.shape == (3, te.n_players(sp))
-    assert np.isfinite(np.asarray(obs)).all()
+    assert np.isfinite(np.asarray(st.ball_pos)).all()

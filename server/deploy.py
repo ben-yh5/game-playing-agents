@@ -1,19 +1,17 @@
-"""Run on the desktop by scripts/deploy.sh once new code is there: restart the site and resume
-every tournament that was running, on the new code."""
+"""Run on the desktop by scripts/deploy.sh once new code is there: restart the site, and re-rate
+the bot pools in the background (the sim may have changed)."""
 import subprocess
+from pathlib import Path
 
-from server import runs
+ROOT = Path(__file__).resolve().parent.parent
+SITE = f"cd {ROOT} && ~/.local/bin/uv run python -m server.app 2>&1 | tee runs/server.log"
 
-SITE = f"cd {runs.ROOT} && ~/.local/bin/uv run python -m server.app 2>&1 | tee runs/server.log"
-
-
-def restart_site():
+if __name__ == "__main__":
     if subprocess.run(["tmux", "has-session", "-t", "rally"], capture_output=True).returncode == 0:
         subprocess.run(["tmux", "respawn-pane", "-k", "-t", "rally", SITE], check=True)
     else:
         subprocess.run(["tmux", "new-session", "-d", "-s", "rally", SITE], check=True)
-
-
-if __name__ == "__main__":
-    left = runs.resume_after_deploy(restart_site)
-    print("site restarted;", ", ".join(f"{n} resumed ({s} seasons left)" for n, s in left.items()) or "no tournaments running")
+    log = open(ROOT / "runs" / "pool.log", "a")
+    subprocess.Popen([str(ROOT / ".venv" / "bin" / "python"), "-m", "server.pool"], cwd=ROOT, stdout=log,
+                     stderr=subprocess.STDOUT, start_new_session=True)
+    print("site restarted; rating the bot pools in the background (runs/pool.log)")

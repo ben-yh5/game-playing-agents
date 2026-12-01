@@ -34,5 +34,5 @@ def test_a_player_waits_farther_back_after_giving_the_opponent_a_high_ball():
 
 def test_a_slow_reacting_player_waits_farther_back():
     drive = rally_state(P, [-1.5, 0, 1.0], [9.0, 0, 0.6], hitter=0, spin=[0, 400, 0])
-    quick, slow = (np.array([1.75, 1.75, 1.0, r, 0.0, 0.0], np.float32) for r in (0.13, 0.30))
+    quick, slow = (tr.pad([1.75, 1.75, 1.0, r]) for r in (0.13, 0.30))
     assert move_x(at(drive, -2.0, slow)) < move_x(at(drive, -2.0, quick)) - 0.2

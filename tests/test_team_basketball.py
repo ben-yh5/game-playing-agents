@@ -6,7 +6,6 @@ import pytest
 from sim import team_env as te
 from sim.scoring import BasketballScore
 from sim.team_sports import BASKETBALL as B
-from tests.test_team_obs import busy_state, relabel
 from tests.test_team_soccer import any_ev, idle, play, stepper
 
 R = te.REASONS
@@ -207,40 +206,9 @@ def test_shots_get_harder_with_distance_pressure_and_running():
         "a layup on the run"
 
 
-def swap_teams(st):
-    """The same situation with the team labels swapped (one basket: nothing to rotate)."""
-    N, P = B.n, te.n_players(B)
-    perm = jnp.concatenate([jnp.arange(N, P), jnp.arange(N)])
-    st = relabel(B, st, perm)
-    return st._replace(kick_team=1 - st.kick_team, first_kick=1 - st.first_kick, poss=1 - st.poss,
-                       goals=st.goals[::-1], ot_base=st.ot_base[::-1]), perm
-
-
-def test_observations_are_symmetric_between_teams():
-    st = busy_state(B)._replace(holder=jnp.int32(4), poss=jnp.int32(1), clear=jnp.array(True),
-                                shot_clock=jnp.float32(7.5))
-    sw, perm = swap_teams(st)
-    o = te.observe(B, st)
-    np.testing.assert_allclose(te.observe(B, sw)[perm], o, atol=1e-5)
-    g = te.obs_dim(B) - te.N_GAME
-    assert float(o[4, g + 1]) == 1.0 and float(o[4, g + 2]) == 1.0 and float(o[4, g + 5]) == 1.0
-    assert float(o[0, g + 1]) == 0.0 and float(o[0, g + 6]) == 1.0
-    assert float(o[3, 7]) == 0.0 and float(o[4, 7]) == 1.0, "the has-the-ball flag"
-
-
-def test_observations_do_not_depend_on_teammate_order():
-    st = busy_state(B)._replace(holder=jnp.int32(1))
-    perm = np.arange(te.n_players(B))
-    for base in (0, B.n):
-        perm[[base, base + 2]] = perm[[base + 2, base]]
-    swapped = relabel(B, st, perm)
-    np.testing.assert_allclose(te.observe(B, swapped)[perm], te.observe(B, st), atol=1e-6)
-
-
-def test_env_vmaps_and_obs_dim_is_constant():
+def test_env_vmaps():
     keys = jax.random.split(jax.random.PRNGKey(5), 3)
     st = jax.vmap(lambda k, t: te.init_state(B, k, t))(keys, jnp.array([0, 1, 0]))
     st, ev, _ = jax.vmap(lambda s: te.step(B, s, jnp.zeros((6, te.ACT_DIM))))(st)
-    assert jax.vmap(lambda s: te.observe(B, s))(st).shape == (3, 6, te.obs_dim(B))
     nxt = jax.vmap(lambda s: te.next_point(B, s))(st)
-    assert jax.vmap(lambda s: te.observe(B, s))(nxt).shape == (3, 6, te.obs_dim(B))
+    assert nxt.p_pos.shape == (3, 6, 2)

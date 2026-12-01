@@ -27,12 +27,9 @@ FRAME_EVERY = 4            # render frames at 60 Hz
 SERVE_DELAY = 0.3
 FAULT_PAUSE = 0.8
 ACT_DIM = 8
-OBS_DIM = 33
-OBS_DIM_TRAITS = OBS_DIM + 5      # + own height, own span, own hand, opponent's height and hand
 HAND_OFFSET = 0.2                 # the reach centre sits this share of the reach toward the racket side
 BACKHAND = 0.3                    # extra shot difficulty on the backhand side
 HIST = 8                          # decision steps of world history kept for reaction delays (0.4 s)
-TACTIC_DIM = 5                    # an RL tactics player's plan (see scripted.TACTICS)
 SNAP = 20                         # ball pos/vel/spin, both players' pos/vel, landing prediction
 TIRE_T = 15.0                     # seconds of rally after which a player is fully tired
 PRED_DT = 1.0 / 60.0
@@ -72,10 +69,9 @@ class State(NamedTuple):
     point_idx: jax.Array
     pred: jax.Array           # predicted next floor contact (x, y, seconds from now)
     key: jax.Array
-    body: jax.Array           # (2, traits.DIM) height, arm span, hand (+1/-1, 0 none), reaction, misread
+    body: jax.Array           # (2, traits.DIM) height, arm span, hand (+1/-1, 0 none), reaction, misread, ...
     hist: jax.Array           # (HIST, SNAP) what the world looked like, newest first
     misread: jax.Array        # (2, 2) each player's misjudgement of the current shot's landing (unit)
-    tactic: jax.Array         # (2, TACTIC_DIM) each tactics player's plan, held between decisions
 
 
 class Events(NamedTuple):
@@ -231,7 +227,7 @@ def init_state(sp: Sport, key, server=0, side=1) -> State:
         t=jnp.float32(0.0), server=jnp.int32(server), side=jnp.int32(side),
         attempt=jnp.int32(0), winner=jnp.int32(-1), reason=jnp.int32(R_NONE),
         point_idx=jnp.int32(0), pred=z(3), key=key, body=jnp.asarray(np.stack([tr.DEFAULT] * 2)),
-        hist=z((HIST, SNAP)), misread=z((2, 2)), tactic=z((2, TACTIC_DIM)),
+        hist=z((HIST, SNAP)), misread=z((2, 2)),
     )
     return start_point(sp, st, server, side)
 
@@ -284,11 +280,11 @@ def substep(sp: Sport, st: State, act, key):
     des = act[:, 0:2]
     n = jnp.linalg.norm(des, axis=1, keepdims=True)
     # tiring: top speed drops by the player's fatigue share over a long rally
-    vmax = sp.p_vmax * (1.0 - st.body[:, 5] * jnp.clip(st.t / TIRE_T, 0.0, 1.0))
+    vmax = sp.p_vmax * st.body[:, 6] * (1.0 - st.body[:, 5] * jnp.clip(st.t / TIRE_T, 0.0, 1.0))
     des = des / jnp.maximum(n, 1.0) * (vmax * M)[:, None]
     dv = des - st.p_vel
     dvn = jnp.linalg.norm(dv, axis=1, keepdims=True)
-    dv = dv * jnp.minimum(1.0, sp.p_amax * DT / (dvn + 1e-9))
+    dv = dv * jnp.minimum(1.0, sp.p_amax * st.body[:, 6:7] * DT / (dvn + 1e-9))
     p_vel = jnp.where(movable, st.p_vel + dv, 0.0)
     p_pos = st.p_pos + p_vel * DT
     own = p_pos[:, 0] * M                               # <0 on own side
@@ -600,64 +596,9 @@ def step(sp: Sport, st: State, act, collect_frames: bool = False):
     return st, agg, (frames, evs) if collect_frames else None
 
 
-def rewards(st: State, ev: Events):
-    """Zero-sum point reward (+1/-1) for each player, given at the point's end."""
-    w = st.winner
-    r0 = jnp.where(w == 0, 1.0, jnp.where(w == 1, -1.0, 0.0))
-    r = jnp.array([r0, -r0])
-    return jnp.where(ev.point_end, r, 0.0)
-
-
 def next_point(sp: Sport, st: State) -> State:
     """Training schedule: alternate server every point, side every two points."""
     i = st.point_idx + 1
     server = i % 2
     side = jnp.where((i // 2) % 2 == 0, 1, -1)
     return _update_pred(sp, start_point(sp, st._replace(point_idx=i), server, side))
-
-
-# ---------------------------------------------------------------------------
-# observations
-
-def observe(sp: Sport, st: State, traits: bool = False):
-    """(2, OBS_DIM) observations, each in that player's own rotated frame.
-
-    With traits, also each player's own body and the opponent's height and hand
-    (OBS_DIM_TRAITS), and the ball relative to the player's real hitting zone."""
-    L = sp.half
-    out = []
-    for i in (0, 1):
-        m = M[i]
-        if traits:      # the world as this player perceives it; its own body it knows now
-            ball, vel, spin, pp, pv, pred = perceive(st, i)
-        else:
-            ball, vel, spin, pp, pv, pred = st.ball_pos, st.ball_vel, st.ball_spin, st.p_pos, st.p_vel, st.pred
-        me, op = st.p_pos[i] * m, pp[1 - i] * m
-        mv, ov = st.p_vel[i] * m, pv[1 - i] * m
-        b = ball * jnp.array([m, m, 1.0])
-        bv = vel * jnp.array([m, m, 1.0])
-        bs = spin * jnp.array([m, m, 1.0])
-        pr = pred[:2] * m
-        elig = (st.phase == RALLY) & (st.last_hitter != i) & ~st.grounded
-        must = st.is_serve          # must bounce before it may be hit
-        if traits:
-            c = reach_centre(sp, st.body, st.p_pos, st.p_z)[i] * jnp.array([m, m, 1.0])
-            rel = b - c
-        else:
-            rel = b - jnp.array([me[0], me[1], sp.reach_z + st.p_z[i]])
-        out.append(jnp.concatenate([
-            me / L, mv / sp.p_vmax, st.p_z[i:i + 1],
-            op / L, ov / sp.p_vmax,
-            b / jnp.array([L, L, 5.0]), bv / 30.0, bs / 300.0,
-            pr / L, jnp.minimum(pred[2:3], 3.0) / 3.0,
-            jnp.stack([
-                elig.astype(jnp.float32), st.bounces.astype(jnp.float32), must.astype(jnp.float32),
-                (st.server == i).astype(jnp.float32), (st.phase == SERVE).astype(jnp.float32),
-                st.side.astype(jnp.float32), st.attempt.astype(jnp.float32),
-                (b[0] < 0).astype(jnp.float32), (st.phase == OVER).astype(jnp.float32),
-            ]),
-            rel / L,
-            *([jnp.stack([(st.body[i, 0] - tr.H_REF) / 0.1, (st.body[i, 1] - tr.H_REF) / 0.1, st.body[i, 2],
-                          (st.body[1 - i, 0] - tr.H_REF) / 0.1, st.body[1 - i, 2]])] if traits else []),
-        ]))
-    return jnp.stack(out)

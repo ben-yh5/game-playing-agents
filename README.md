@@ -1,7 +1,8 @@
 # game-playing-agents
 
-Self-play agents for physical racket sports (badminton, tennis and table tennis singles), with a
-3D spectator viewer.
+Simulated bots playing racket sports (badminton, tennis and table tennis singles) and team sports
+(soccer 3v3, beach volleyball, 3x3 basketball), with a 3D site to watch them, run knockout
+tournaments and make your own bots.
 
 - `sim/` JAX physics and rules. Shuttle drag (terminal velocity 6.7 m/s), tennis
   drag, Magnus lift, and a friction bounce calibrated to the ITF drop test. Also
@@ -17,10 +18,15 @@ Self-play agents for physical racket sports (badminton, tennis and table tennis 
   1 and 2 pointers, clearing behind the arc, games to 21 or 10 minutes) with physical shots whose
   noise grows with distance, defender pressure and movement. `sim/team_scripted.py` has
   hand-written team strategies for all three.
-- `server/` websocket server that runs the sim live and streams 60 Hz frames.
-- `viewer/` Vite + Three.js viewer: indoor hall, free-fly camera, playback, training dashboard.
-- `train/` PPO self-play against a pool of past snapshots.
-- `runs/` checkpoints and `metrics.jsonl` per training run (gitignored).
+- `server/` websocket server that runs matches live and streams 60 Hz frames. Bots
+  (`server/bots.py`): random ones drawn from an id, starting from styles evolved in earlier
+  tournaments (`sim/good_styles.json`), and your own (`server/custom.py`). Each sport has a pool
+  of rated random bots (`server/pool.py`, rated against the baseline bot) for even matchups and
+  tournament fields; tournaments (`server/tournament.py`) play 16 bots in knockout rounds of short
+  matches in worker processes and save every match for replay.
+- `viewer/` Vite + Three.js viewer: Live (an even matchup), Tournament (brackets and replays) and
+  Your bots (make and edit bots).
+- `runs/` (gitignored): `bots.json` (your bots), `pool/`, `tournaments/`.
 
 ## Run
 
@@ -31,16 +37,11 @@ npm --prefix viewer install
 npm --prefix viewer run dev          # http://localhost:5173
 ```
 
-## Train
+Rate each sport's pool of random bots (a few minutes on a GPU; rerun after changing the sim):
 
 ```bash
-uv run python -m train.ppo --sport tennis --name tennis-v1
-uv run python -m train.ppo --sport badminton --name badminton-v1
-uv run python -m train.ppo --sport table_tennis --name table-tennis-v1
+uv run python -m server.pool
 ```
-
-Every option in `train/ppo.py:Config` is a flag (e.g. `--num-envs 512 --updates 500`).
-Checkpoints appear in the viewer's agent pickers as `<run>/ckpt_<update>`.
 
 ## Tests
 
@@ -50,7 +51,8 @@ uv run pytest
 
 ## Run on a GPU desktop over Tailscale
 
-Training and the site run on the desktop; any device on your tailnet just opens a URL.
+The site runs on the desktop; any device on your tailnet just opens a URL. `scripts/deploy.sh`
+copies the code there, restarts the site and re-rates the pools.
 
 ```bash
 # on the desktop (Linux or WSL2, NVIDIA driver installed)
@@ -63,4 +65,4 @@ tailscale serve --bg --set-path / "$PWD/viewer/dist"
 
 Then open `https://<desktop>.<tailnet>.ts.net` anywhere on the tailnet. The page talks to the
 server over `wss://…/ws` on the same address. Use `serve`, never `funnel`: the server has no
-login and can start training runs. The viewer's live match runs on the CPU; tournaments use the GPU.
+login. Matches run on the CPU; rating the pools uses the GPU.

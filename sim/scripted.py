@@ -1,26 +1,12 @@
 """Hand-written player: chase the predicted landing spot, aim with a solver.
 
-How it plays is set by a style: numbers in [0, 1] (0.5 is the baseline bot, the fixed
-yardstick in tournaments). Styles are what style tournaments evolve.
+How it plays is set by a style: numbers in [0, 1] (0.5 is the baseline bot).
   aggression  how often it goes for an attacking shot (smash, speed-up, winner) when it can
   power       pace on its shots (faster is harder to return, and less accurate)
   margin      how far inside the lines and above the net it aims (safe vs painting lines)
   touch       how often it plays short (drops, pushes) instead of deep
   width       how wide it aims, toward the sidelines
   position    where it waits: deep behind the baseline (0) or up toward the net (1)
-
-Tennis and table tennis players can instead be given a tactic (an RL player's plan, numbers in
-[-1, 1]); it replaces the shot choice and the waiting spot, and the body still moves and swings
-as above. Tennis (TACTICS["tennis"]):
-  depth   where the shot lands: short (-1, a drop), mid-court (0) or at the baseline (1)
-  side    across the court, left sideline (-1) to right sideline (1); for a serve, toward the T or wide
-  pace    soft (-1) to flat out (1)
-  height  how high it clears the net: skimming the tape (-1) to a high loopy ball (1)
-  wait    where it waits: well behind the baseline (-1) to inside the service line (1)
-Table tennis (TACTICS["table_tennis"]): depth, side and pace as for tennis (pace up to a smash),
-  spin    heavy backspin (-1) to heavy topspin (1)
-  wait    leans where it waits: back (-1) or in (1) from where it has time to react (see _tt_wait)
-Serves keep to the range of the bot's own serves (which the bot returns).
 """
 from functools import partial
 
@@ -31,8 +17,6 @@ from . import env
 from .sports import Sport
 
 STYLE = ("aggression", "power", "margin", "touch", "width", "position")
-TACTICS = {"tennis": ("depth", "side", "pace", "height", "wait"),
-           "table_tennis": ("depth", "side", "pace", "spin", "wait")}
 DEFAULT_STYLE = jnp.full(len(STYLE), 0.5)
 AGG, POW, MAR, TOU, WID, POS = range(len(STYLE))
 DEADBAND = 0.12          # closer than this to where it wants to be, a player stands still
@@ -117,7 +101,8 @@ def _meet(sp: Sport, st, i, ball, vel, spin, bounced, me, off, cz, radius, vmax,
     valid = post | (pre & (stand[:, 0] > volley_x[0]) & (stand[:, 0] < volley_x[1]))
     reach = jnp.sqrt(jnp.sum((xy - stand - off) ** 2, 1) + (ps[:, 2] - cz) ** 2) < 0.85 * radius
     d = jnp.linalg.norm(stand - me, axis=1)
-    need = jnp.where(d < 2 * DEADBAND, 0.0, d / vmax + 0.5 * vmax / sp.p_amax)      # run there, speeding up first
+    amax = sp.p_amax * st.body[i, 6]
+    need = jnp.where(d < 2 * DEADBAND, 0.0, d / vmax + 0.5 * vmax / amax)      # run there, speeding up first
     hittable = valid & reach & (ps[:, 2] > z_lo)
     ok = (need <= t) & hittable
     smash = ok & (ps[:, 2] - sp.table_z > smash_h) & (stand[:, 0] > -sp.half - 1.5)
@@ -151,11 +136,7 @@ def _lv(x, lo, mid, hi):
     return jnp.where(x < 0.5, lo + (mid - lo) * 2.0 * x, mid + (hi - mid) * (2.0 * x - 1.0))
 
 
-def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
-    if tactic is not None:
-        assert sp.name in TACTICS, f"no tactics for {sp.name}"
-        # hgt is spin for table tennis
-        dep, sid, pac, hgt, wai = ((jnp.clip(tactic[j], -1.0, 1.0) + 1.0) * 0.5 for j in range(env.TACTIC_DIM))
+def action(sp: Sport, st: env.State, i: int, key, style=None):
     s = DEFAULT_STYLE if style is None else jnp.asarray(style)
     agg, pw, mar, tou, wid, pos = (s[j] for j in range(len(STYLE)))
     m = env.M[i]
@@ -179,7 +160,7 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
     # --- movement target
     home = jnp.array([_lv(pos, -4.2, -3.3, -2.4) if sp.floor_stops else _lv(pos, -sp.half - 2.0, -sp.half - 0.5,
                                                                              -sp.half + 1.5), 0.0])
-    vmax = sp.p_vmax * (1.0 - st.body[i, 5] * jnp.clip(st.t / env.TIRE_T, 0.0, 1.0))
+    vmax = sp.p_vmax * st.body[i, 6] * (1.0 - st.body[i, 5] * jnp.clip(st.t / env.TIRE_T, 0.0, 1.0))
     meet = partial(_meet, sp, st, i, seen, seen_v, seen_w, me=me, off=centre[:2] - me, cz=centre[2],
                    radius=radius, vmax=vmax)
     let_up = jnp.array(False)
@@ -188,13 +169,11 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         target, _ = meet(jnp.array(False), z_lo=0.3, volley_x=(-99.0, 0.0), after=False)
     elif tt:
         # wait where there is time to react to their next shot (a style or plan leans nearer or farther)
-        lean = _lv(wai, -0.8, 0.0, 0.6) if tactic is not None else _lv(pos, -0.6, 0.0, 0.4)
+        lean = _lv(pos, -0.6, 0.0, 0.4)
         wait_x = _tt_wait(sp, st, i, seen, seen_v, seen_w, st.body[i, 3]) + lean
         home = jnp.array([jnp.minimum(wait_x, -sp.half - 0.2), 0.0])
         target, let_up = meet(~before, z_lo=0.35, smash_h=_lv(agg, 0.6, 0.45, 0.32))
     else:
-        if tactic is not None:
-            home = jnp.array([_lv(wai, -sp.half - 2.0, -sp.half - 0.5, -6.0), 0.0])
         # volleys from inside the service line (a serve must bounce)
         target, _ = meet(st.bounces >= 1, z_lo=0.3, volley_x=(jnp.where(st.is_serve, 99.0, -6.5), 0.0))
     target = jnp.where(incoming & (pred[0] < 0.5), target, home)
@@ -230,14 +209,6 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         hz = jnp.clip((ball[2] - sp.hit_low_z) / (sp.hit_high_z - sp.hit_low_z), 0.0, 1.0)
         vmax = sp.hit_vmax_low + (sp.hit_vmax_high - sp.hit_vmax_low) * hz
         speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
-        if tactic is not None:
-            tx = _lv(dep, 0.5, 0.9, 1.3)
-            ty = _lv(sid, -0.68, 0.0, 0.68)
-            v = _lv(pac, 4.0, 9.0, 20.0)
-            v = v - (v - 4.0) * jnp.clip((0.9 - tx) / 0.4, 0.0, 1.0)     # a short ball has to be soft
-            w = _lv(hgt, -300.0, 300.0, 650.0)
-            smash = (v > 15.0) & (h > 0.3) & (back < 0.7)     # a fast ball off a high one is struck down
-            speed = 2.0 * (v - sp.hit_vmin) / (vmax - sp.hit_vmin) - 1.0
         # a lob carries deep only in a narrow band of pace (drag is heavy): about 10 m/s from a metre
         # behind the end line, 12.5 from 3 m, 15 from 4 m (with heavy topspin)
         lob = back > 0.0
@@ -259,12 +230,6 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         ty = jax.random.uniform(k2, (), minval=-y_max, maxval=y_max)
         speed = jnp.where(drop, -0.6, _lv(pw, -0.15, 0.15, 0.45) + jnp.where(attack, 0.45, 0.0))
         smash = jnp.array(False)
-        if tactic is not None:
-            tx = _lv(dep, 2.5, 9.0, 11.3)
-            ty = _lv(sid, -3.8, 0.0, 3.8)
-            speed = _lv(pac, -0.6, 0.15, 0.75)
-            # a short ball has to be soft to land short: slow down toward drop pace below 6.5 m
-            speed = speed - (speed + 0.6) * jnp.clip((6.5 - tx) / 4.0, 0.0, 1.0)
     if tt:
         # anywhere on the receiver's court, short or long, with back- or topspin
         k6, k7, k8 = jax.random.split(jax.random.fold_in(k1, 9), 3)
@@ -272,10 +237,6 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         ty = jnp.where(serving, jax.random.uniform(k7, (), minval=-0.5, maxval=0.5), ty)
         v_srv = jax.random.uniform(k8, (), minval=6.0, maxval=9.0)
         w_srv = jax.random.uniform(jax.random.fold_in(k8, 1), (), minval=-300.0, maxval=300.0)
-        if tactic is not None:
-            tx = jnp.where(serving, _lv(dep, 0.5, 0.8, 1.15), tx)
-            ty = jnp.where(serving, _lv(sid, -0.5, 0.0, 0.5), ty)
-            v_srv, w_srv = _lv(pac, 6.0, 7.5, 9.0), _lv(hgt, -300.0, 0.0, 300.0)
         speed = jnp.where(serving, 2.0 * (v_srv - sp.serve_vmin) / (sp.serve_vmax - sp.serve_vmin) - 1.0, speed)
         spin_a = jnp.where(serving, 2.0 * (w_srv - sp.serve_spin_min) / (sp.serve_spin_max - sp.serve_spin_min) - 1.0,
                            spin_a)
@@ -283,10 +244,6 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
         srv_ty = st.side * (1.2 if sp.floor_stops else 2.0)
         srv_tx = 2.6 if sp.floor_stops else 5.4
         srv_speed = -0.5 if sp.floor_stops else -0.3
-        if tactic is not None:
-            # handed returners miss serves much wider than the bot's own (2 m), so a plan goes at most 2.2 m wide
-            srv_ty = st.side * _lv(sid, 0.8, 2.0, 2.2)
-            srv_speed = _lv(pac, -0.6, -0.3, 0.05)
         tx = jnp.where(serving, srv_tx, tx)
         ty = jnp.where(serving, srv_ty, ty)
         speed = jnp.where(serving, srv_speed, speed)
@@ -312,8 +269,6 @@ def action(sp: Sport, st: env.State, i: int, key, style=None, tactic=None):
                        _solve_elevation(sp, c, a, m, tx, False, 0.04 + 0.4 * back, smash))
     else:
         clearance = jnp.where(serving, 0.15, 0.3 if sp.floor_stops else 0.5) * _lv(mar, 0.4, 1.0, 2.0)
-        if tactic is not None:
-            clearance = jnp.where(serving, 0.15, _lv(hgt, 0.15, 0.5, 1.5))
         a5 = _solve_elevation(sp, contact * jnp.array([m, m, 1.0]), a, m, tx, serving, clearance,
                               smash & ~serving)
 

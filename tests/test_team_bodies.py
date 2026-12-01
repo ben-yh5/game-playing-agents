@@ -1,7 +1,5 @@
 """Team players' bodies: height and arm span set the reach, the hand the strong side; the
-volleyball serve is tossed; observations with traits; tournaments with bodies."""
-import json
-
+volleyball serve is tossed."""
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -9,9 +7,8 @@ import pytest
 
 from sim import team_env as te, team_scripted as ts, traits as tr
 from sim.team_sports import BASKETBALL as B, SOCCER_3V3 as S3, TEAM_SPORTS, VOLLEYBALL as V
-from tests import test_team_basketball as tb, test_team_obs as to, test_team_volleyball as tv
+from tests import test_team_basketball as tb, test_team_volleyball as tv
 from tests.test_team_soccer import idle, live, stepper
-from train import evolve
 
 
 def bodies(sp, i, body):
@@ -154,53 +151,3 @@ def test_a_tall_server_strikes_higher_and_a_lefty_tosses_on_the_left():
     _, _, _, y_left = serve([1.75, 1.75, -1.0])
     # team 0 faces +x: the right shoulder is at -y
     assert y_left - y_right == pytest.approx(2 * te.TOSS_SIDE, abs=1e-5)
-
-
-@pytest.mark.parametrize("sp", [S3, V], ids=lambda s: s.name)
-def test_trait_observations_are_symmetric_and_order_free(sp):
-    rng = np.random.default_rng(0)
-    st = to.busy_state(sp)._replace(body=jnp.asarray(tr.sample(rng, te.n_players(sp))))
-    o = te.observe(sp, st, traits=True)
-    assert o.shape == (te.n_players(sp), te.obs_dim(sp, True))
-    rot, perm = to.rotate(sp, st)
-    rot = rot._replace(body=st.body[perm])
-    np.testing.assert_allclose(te.observe(sp, rot, traits=True)[perm], o, atol=1e-5)
-    a = 1 if sp.keeper else 0
-    perm = np.arange(te.n_players(sp))
-    for base in (0, sp.n):
-        perm[[base + a, base + a + 1]] = perm[[base + a + 1, base + a]]
-    sw = to.relabel(sp, st, perm)._replace(body=st.body[perm])
-    np.testing.assert_allclose(te.observe(sp, sw, traits=True)[perm], o, atol=1e-5)
-
-
-def test_trait_observations_append_the_bodies():
-    rng = np.random.default_rng(1)
-    for sp in (S3, B):
-        st = to.busy_state(sp)._replace(body=jnp.asarray(tr.sample(rng, te.n_players(sp))))
-        o, base = np.asarray(te.observe(sp, st, traits=True)), np.asarray(te.observe(sp, st))
-        d = te.obs_dim(sp)
-        np.testing.assert_array_equal(o[:, :d], base)
-        b = np.asarray(st.body)
-        np.testing.assert_allclose(o[:, d:d + 3], np.stack([(b[:, 0] - 1.75) / 0.1, (b[:, 1] - 1.75) / 0.1,
-                                                            b[:, 2]], 1), atol=1e-5)
-        assert set(np.round(o[0, d + 3:], 4)) == set(np.round((b[1:, 0] - 1.75) / 0.1, 4))
-
-
-@pytest.mark.parametrize("sport", list(TEAM_SPORTS))
-def test_team_tournament_with_bodies(tmp_path, sport):
-    sp = TEAM_SPORTS[sport]
-    cfg = evolve.EvoConfig(sport=sport, pop=8, rounds=1, points=1, max_steps=60, hidden=8, hof_size=1,
-                           eval_envs=2, traits=True)
-    run = evolve.play_seasons(cfg, tmp_path / sport, 2, log=lambda *_: None)
-    s1, s2 = (json.loads((run / "seasons" / f"season_{s:04d}.json").read_text()) for s in (1, 2))
-    assert all(np.shape(p["body"]) == (sp.n, tr.DIM) for p in s2["players"])
-    assert len({p["body"][0][0] for p in s1["players"]}) > 1, "sampled, not the default body"
-    by_id = {p["id"]: p for p in s1["players"]}
-    for p in s2["players"]:
-        if p["born"] == 1 and p["parents"][0] >= 0:
-            parent = np.array(by_id[p["parents"][0]]["body"])[:, 0]
-            other = np.array(by_id[p["parents"][1]]["body"])[:, 0] if p["parents"][1] >= 0 else parent
-            assert np.abs(np.array(p["body"])[:, 0] - (parent + other) / 2).max() < 0.12
-    g = evolve.load_player(run, 2, s2["players"][0]["id"])
-    assert g[0]["w"].shape[0] == te.obs_dim(sp, True)
-    assert evolve.load_body(run, 2, s2["players"][0]["id"], sp.n).shape == (sp.n, tr.DIM)
