@@ -63,6 +63,12 @@ STYLE_WORDS = {
     "aggression": ("patient", "aggressive"), "power": ("soft hands", "big hitter"),
     "margin": ("paints the lines", "safe margins"), "touch": ("deep game", "touch player"),
     "width": ("down the middle", "wide angles"), "position": ("baseliner", "net rusher"),
+    "pressing": ("sits back", "presses high"), "directness": ("patient build-up", "direct"),
+    "shooting_range": ("shoots close", "shoots from range"), "line_height": ("deep line", "high line"),
+    "dribbling": ("passes", "dribbles"), "serve_power": ("soft serves", "big serves"), "risk": ("safe", "risky"),
+    "attack_power": ("shots and tips", "hard spikes"), "defense_depth": ("defends up", "defends deep"),
+    "three_point": ("attacks the rim", "shoots threes"), "pace": ("slow", "fast"), "passing": ("isolation", "ball movement"),
+    "def_pressure": ("sags off", "pressures"), "crash_boards": ("gets back", "crashes the boards"),
 }
 
 

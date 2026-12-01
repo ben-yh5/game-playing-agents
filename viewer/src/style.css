@@ -246,7 +246,7 @@ button.danger { color: #c2410c; border-color: rgba(194, 65, 12, 0.3) !important;
 /* team editor */
 .cr-player { border-top: 1px solid var(--line); padding: 4px 0; }
 .cr-player summary { cursor: pointer; font-weight: 500; margin: 2px 0; }
-.mu-actions button { border: 1px solid var(--line); background: #fff; padding: 2px 8px; }
+#muEdit button { border: 1px solid var(--line); background: #fff; padding: 2px 8px; }
 #muCaption small { color: var(--muted); font-weight: 400; }
 
 /* Tournament */
