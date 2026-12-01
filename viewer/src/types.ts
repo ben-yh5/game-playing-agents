@@ -78,67 +78,32 @@ export type Ev =
   | { type: 'match_over'; t: number; winner: number }
   | { type: 'serve'; t: number; server: number; side: number; attempt: number; player?: number };
 
-export interface EvoPlayer {
-  id: number;
+/** a person: a racket bot, or one player of a team bot (server/bots.py) */
+export interface Body { height: number; span: number; hand: number; reaction: number; misread: number; fatigue: number; agility: number }
+export interface Person { name: string; age: number; body: Body }
+
+/** a bot: "racket" (a person, plays every racket sport) or a team sport (a club of people) */
+export interface Bot {
+  id?: string;               // "rand/<sport>/<seed>", "custom/<id>"; none for an unsaved copy
+  kind: string;
   name: string;
-  rank: number;
-  score: number;
-  diff: number;
-  born: number;
-  parents: number[];
-  lineage?: number;
-  style?: number[];
-  body?: number[][];
-  roster?: string[];        // team sports: the team's players' names
-}
-
-export interface SeasonRow {
-  season: number;
-  wall: number;
-  champion: { id: number; name: string; age: number; score: number };
-  champ_vs_bot: number;
-  champ_vs_hof: number | null;
-  hits_per_point: number;
-  reasons: Record<string, number>;
-  diversity: number;
-  mean_age: number;
-  best_newcomer_rank: number | null;
-  pop_vs_season1?: number;
-  top10_vs_bot?: number;
-  lineages?: Record<string, number>;
-  lineage_names?: Record<string, string>;
-  cfg?: Record<string, number>;
-  // style tournaments: trait names, then the population's, top 10%'s and champion's styles
-  style_names?: string[];
-  mean_style?: number[];
-  top10_style?: number[];
-  champion_style?: number[];
-  mean_fatigue?: number | null;
-}
-
-/** a style tournament, as the server summarizes it */
-export interface Run {
-  name: string;
-  sport: string;
-  meta: Record<string, unknown>;
-  seasons?: SeasonRow[];
-  standings?: { season: number; players: EvoPlayer[] };
-  status?: 'running' | 'finished' | 'stopped' | 'paused';
-  segments?: { from: number; to: number; started: string; config: Record<string, unknown>; code?: string }[];
-  progress?: { done: number; total: number; wall: number; eta: number | null };
-}
-
-/** one season in full: its row plus every player and the champion's results vs past champions */
-export interface SeasonData extends SeasonRow {
-  players: EvoPlayer[];
-  vs_hof?: { season: number; id: number; win: number }[];
-}
-
-/** a player made on the site; plays any racket sport */
-export interface CustomPlayer {
-  id: string;
-  name: string;
-  age: number;
-  body: { height: number; span: number; hand: number; reaction: number; misread: number; fatigue: number };
+  age?: number;
+  body?: Body;
+  players?: Person[];
   style: Record<string, number>;
 }
+
+export interface Match { ab: [string | null, string | null]; winner: number | null; score: number[] | null; status: 'waiting' | 'playing' | 'done' }
+
+export interface Tournament {
+  id: string;
+  sport: string;
+  created: number;
+  status: 'playing' | 'done' | 'failed';
+  error?: string;
+  entrants: { id: string; name: string; rating: number | null; seed: number }[];
+  rounds: Match[][];
+  round_names: string[];
+}
+
+export interface TournamentSummary { id: string; sport: string; created: number; status: string; champion: string | null }

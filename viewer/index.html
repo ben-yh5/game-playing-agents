@@ -15,7 +15,8 @@
 
     <div class="panel" id="matchup">
       <div id="muCaption" class="mu-cap"></div>
-      <div class="mu-actions"><button id="muNext" class="primary">Next matchup ›</button><a id="muPick">Choose players</a></div>
+      <div class="mu-actions"><button id="muNext" class="primary">New matchup ›</button></div>
+      <div class="mu-actions" id="muEdit"></div>
     </div>
 
     <div class="panel" id="bar">
@@ -64,10 +65,8 @@
     </div>
 
     <nav id="topnav" class="panel"><div id="sports" class="seg"></div><span class="tsep"></span><div id="tabs" class="seg"></div></nav>
-    <section id="playersPage" class="page"></section>
-    <section id="seasonsPage" class="page"></section>
-    <section id="labPage" class="page"></section>
-    <section id="createPage" class="page"></section>
+    <section id="tournamentPage" class="page"></section>
+    <section id="botsPage" class="page"></section>
 
     <div id="loading"><div class="panel"><b id="loadingText">Connecting…</b><div class="sub" id="loadingSub"></div></div></div>
     <div id="toast"></div>

@@ -6,9 +6,10 @@ import { buildHall, type HallDims } from './hall';
 import { C, KEEPER_COLORS, PLAYER_COLORS, PLAYER_NAMES, v3 } from './look';
 import { Playback } from './playback';
 import { Sound, soundsFor } from './sound';
-import { CreatePage } from './create';
-import { LabPage, PlayersPage, SeasonsPage, Store, playerId, prettySport } from './pages';
-import type { Ev, Frame, Score, SportConsts } from './types';
+import { BotsPage } from './bots';
+import { esc, kindOf, Store, prettySport } from './pages';
+import { TournamentPage } from './tournament';
+import type { Bot, Ev, Frame, Score, SportConsts } from './types';
 
 // local dev: the sim server on <host>:8777 (or ?port=); served over https (e.g. tailscale serve):
 // the same origin at /ws; ?server=wss://... overrides both
@@ -108,7 +109,6 @@ let ws: WebSocket | null = null;
 let sports: Record<string, SportConsts> = {};
 let sport = 'badminton';
 let matchSport = '';                 // sport of the match currently loaded in the viewer
-let matchAgents = ['scripted', 'scripted'];
 let matchNames = ['Baseline bot', 'Baseline bot'];
 let matchRosters: (string[] | null)[] = [null, null];     // team sports: each team's players' names
 /** a team-sport player's own name (team t, slot j) */
@@ -150,10 +150,10 @@ function connect() {
   };
 }
 
-// ---------------------------------------------------------------- pages: #/<sport>/<live|players|seasons|lab>
-const PAGES = ['live', 'players', 'seasons', 'lab', 'create'] as const;
+// ---------------------------------------------------------------- pages: #/<sport>/<live|tournament|bots>
+const PAGES = ['live', 'tournament', 'bots'] as const;
 type PageName = (typeof PAGES)[number];
-const PAGE_LABELS: Record<PageName, string> = { live: 'Live', players: 'Players', seasons: 'Seasons', lab: 'Lab', create: 'Your players' };
+const pageLabel = (p: PageName) => (p === 'live' ? 'Live' : p === 'tournament' ? 'Tournament' : kindOf(sport) === 'racket' ? 'Your bots' : 'Your teams');
 const SPORT_ORDER = ['badminton', 'tennis', 'table_tennis', 'soccer_3v3', 'volleyball', 'basketball'];
 function parseRoute() {
   const m = location.hash.match(/^#\/([a-z0-9_]+)\/([a-z]+)$/);
@@ -164,34 +164,31 @@ const liveMode = () => parseRoute().page === 'live';
 const go = (s: string, page: PageName) => (location.hash = `#/${s}/${page}`);
 
 const store = new Store((o) => send(o));
-// a page asked to watch two players: show them on Live
-const watch = (s: string, ids: [string, string], caption: string) => {
-  queued = { ids, caption };
+type Wanted = { ids?: [string, string]; replay?: { id: string; round: number; match: number } };
+let queued: Wanted | null = null;
+// a page asked to watch a match: show it on Live
+const watch = (s: string, what: Wanted) => {
+  queued = what;
   matchSport = '';                     // force a new match even if the sport is unchanged
   go(s, 'live');
   route();
 };
-let queued: { ids: [string, string]; caption: string } | null = null;
-const pages = {
-  players: new PlayersPage($('playersPage'), store, watch),
-  seasons: new SeasonsPage($('seasonsPage'), store, watch),
-  lab: new LabPage($('labPage'), store, watch),
-  create: new CreatePage($('createPage'), store, watch),
+// a page asked to edit a bot: open it on Your bots
+const edit = (s: string, bot: Bot) => {
+  go(s, 'bots');
+  route();
+  pages.bots.open(bot);
 };
-store.onChange(() => {
-  // the first results of a tournament: replace the bot-vs-bot placeholder on Live
-  if (liveMode() && matchAgents.every((a) => a === 'scripted') && store.current(sport)?.standings) {
-    matchSport = '';
-    route();
-  }
-});
+const pages = {
+  tournament: new TournamentPage($('tournamentPage'), store, watch, edit),
+  bots: new BotsPage($('botsPage'), store, watch, edit),
+};
 
 function fillNav() {
   const order = SPORT_ORDER.filter((s) => s in sports).concat(Object.keys(sports).filter((s) => !SPORT_ORDER.includes(s)));
   const page = parseRoute().page;
   $('sports').innerHTML = order.map((s) => `<a href="#/${s}/${page}" class="${s === sport ? 'on' : ''}">${prettySport(s)}</a>`).join('');
-  $('tabs').innerHTML = PAGES.map((p) => `<a href="#/${sport}/${p}" class="${p === page ? 'on' : ''}">${PAGE_LABELS[p]}</a>`).join('');
-  $<HTMLAnchorElement>('muPick').href = `#/${sport}/players`;
+  $('tabs').innerHTML = PAGES.map((p) => `<a href="#/${sport}/${p}" class="${p === page ? 'on' : ''}">${pageLabel(p)}</a>`).join('');
 }
 
 function route() {
@@ -209,58 +206,32 @@ function route() {
 }
 window.addEventListener('hashchange', route);
 
-// ---------------------------------------------------------------- matchups on Live
-interface Matchup { ids: [string, string]; caption: string }
-let matchupIdx = 0;
-/** interesting matches from the current tournament's latest season (bot vs bot until there is one) */
-function matchups(): Matchup[] {
-  const r = store.current(sport);
-  const st = r?.standings;
-  if (!r || !st || st.players.length < 2) return [{ ids: ['scripted', 'scripted'], caption: 'Baseline bot vs baseline bot · no tournament results yet' }];
-  const n = st.season;
-  const P = st.players;
-  const id = (p: { id: number }) => playerId(r.name, n, p);
-  const out: Matchup[] = [{ ids: [id(P[0]), id(P[1])], caption: `Season ${n} final: #1 vs #2` }];
-  // the two most different styles among the top 12
-  let best: [number, number, number] = [0, 1, -1];
-  for (let a = 0; a < P.length; a++)
-    for (let b = a + 1; b < P.length; b++) {
-      const sa = P[a].style ?? [];
-      const sb = P[b].style ?? [];
-      const d = sa.reduce((t, v, k) => t + (v - (sb[k] ?? 0.5)) ** 2, 0);
-      if (d > best[2]) best = [a, b, d];
-    }
-  out.push({ ids: [id(P[best[0]]), id(P[best[1]])], caption: `Clash of styles: #${P[best[0]].rank} vs #${P[best[1]].rank}` });
-  const rows = r.seasons ?? [];
-  const prev = rows.find((x) => x.season === n - 1)?.champion;
-  if (prev && prev.id !== P[0].id) out.push({ ids: [id(P[0]), `evo/${r.name}/${n - 1}/${prev.id}`], caption: `New champion vs last season's` });
-  out.push({ ids: [id(P[0]), 'scripted'], caption: `Season ${n} champion vs the baseline bot` });
-  const a = 2 + Math.floor(Math.random() * (P.length - 2));
-  out.push({ ids: [id(P[a]), id(P[0])], caption: `#${P[a].rank} challenges the champion` });
-  return out;
-}
+// ---------------------------------------------------------------- the match on Live
+let matchBots: (Bot | null)[] = [null, null];
+let matchReplay: { id: string; stage: string } | null = null;
 
+/** a match someone asked for, else an even pair of random bots the server picks */
 function startMatch() {
-  if (queued) {
-    matchAgents = queued.ids;
-    $('muCaption').textContent = queued.caption;
-    queued = null;
-  } else {
-    const list = matchups();
-    const m = list[matchupIdx % list.length];
-    matchAgents = m.ids;
-    $('muCaption').textContent = m.caption;
-  }
+  const want = queued;
+  queued = null;
   matchSport = sport;
   pb.reset();
   matchActive = false;
+  $('muCaption').textContent = '';
   setLoading('Warming up the physics…', 'JAX compiles the simulator on first use (a few seconds)');
-  send({ type: 'match', sport, agents: matchAgents });
+  if (want?.replay) send({ type: 'replay', ...want.replay });
+  else send({ type: 'match', sport, agents: want?.ids });
 }
-$('muNext').onclick = () => {
-  matchupIdx++;
-  startMatch();
-};
+$('muNext').onclick = () => startMatch();
+
+/** who is playing, their ratings, and buttons to open either side in the editor */
+function showMatchup(ratings: (number | null)[]) {
+  const who = (i: number) => `<i class="chip c${i}"></i>${esc(matchNames[i].split(' · ')[0])}${ratings[i] ? ` <small>${ratings[i]}</small>` : ''}`;
+  $('muCaption').innerHTML = `${matchReplay ? `<div class="muted small">${esc(matchReplay.stage)} · replay</div>` : ''}${who(0)} <span class="muted">vs</span> ${who(1)}`;
+  $('muEdit').innerHTML = matchBots.map((b, i) => (b ? `<button data-i="${i}">Edit ${esc(b.name.split(' ')[0])}</button>` : '')).join('')
+    + (matchReplay ? `<a href="#/${sport}/tournament">Back to the bracket</a>` : '');
+  for (const b of $('muEdit').querySelectorAll<HTMLButtonElement>('[data-i]')) b.onclick = () => edit(sport, matchBots[Number(b.dataset.i)]!);
+}
 
 function onMessage(m: any) {
   switch (m.type) {
@@ -269,8 +240,7 @@ function onMessage(m: any) {
       // team sports have no table
       for (const v of Object.values(sports)) v.table_z ??= 0;
       matchSport = '';
-      send({ type: 'watch_runs' });      // tournaments, then live updates
-      send({ type: 'players' });
+      send({ type: 'bots' });
       route();
       break;
     case 'match':
@@ -279,7 +249,10 @@ function onMessage(m: any) {
       matchRosters = m.rosters ?? [null, null];
       matchBodies = m.bodies ?? null;
       matchStyles = m.styles ?? null;
+      matchBots = m.bots ?? [null, null];
+      matchReplay = m.replay ? { id: m.replay.id, stage: m.replay.stage } : null;
       build(sports[m.sport]);            // figures are sized to this match's players
+      showMatchup(m.ratings ?? [null, null]);
       matchActive = true;
       break;
     case 'frames':
@@ -288,27 +261,22 @@ function onMessage(m: any) {
       pb.add(m.frames as Frame[], m.events as Ev[]);
       setLoading(null);
       break;
-    case 'runs_delta':
-      store.applyDelta(m.runs);
-      break;
-    case 'season':
-      store.gotSeason(m.name, m.data);
-      break;
-    case 'run_started':
-      toast(`Started ${m.name}`);
-      break;
-    case 'players':
-      store.custom = m.players;
+    case 'bots':
+      store.bots = m.bots;
       store.changed();
       break;
-    case 'player_saved':
-      toast(`Saved ${m.player.name}`);
+    case 'bot_saved':
+      toast(`Saved ${m.bot.name}`);
       break;
-    case 'run_deleted':
-      toast(`Deleted ${m.name}`);
+    case 'bot':                          // a bot to edit (a copy unless it is yours)
+      edit(sport, m.bot);
       break;
-    case 'run_stopped':
-      toast(`Stopped ${m.name}`);
+    case 'tournaments':
+      store.lists.set(m.sport, m.list);
+      store.changed();
+      break;
+    case 'tournament':
+      store.gotTournament(m.t);
       break;
     case 'error':
       pb.pending = false;
