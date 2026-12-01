@@ -546,7 +546,8 @@ function renderLabels(T: number, playerPos: THREE.Vector3[]) {
 
 /** The swing a player is in (or about to start): the nearer of its next and last hit. */
 function cueFor(i: number, T: number): HitCue | null {
-  const next = pb.firstAfter('hit', T, (e) => e.player === i && e.t - T < 0.6);
+  // (a racket stroke winds up early: a tennis serve a second before contact)
+  const next = pb.firstAfter('hit', T, (e) => e.player === i && e.t - T < (isTeam() ? 0.6 : 1.0));
   let prev: Extract<Ev, { type: 'hit' }> | null = null;
   for (let k = pb.events.length - 1; k >= 0; k--) {
     const e = pb.events[k];
