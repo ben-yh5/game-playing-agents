@@ -23,7 +23,7 @@ export interface HitCue {
   dt: number;               // contact time minus now (>0 upcoming, <0 just happened)
   pos: THREE.Vector3;       // contact point (three coords)
   serve: boolean;
-  kind?: string;            // team sports: the contact's label from the server (pass, spike, ...)
+  kind?: string;            // the contact's label from the server (pass, spike, push, loop, ...)
 }
 
 const KICKS = new Set(['pass', 'shot', 'touch', 'chip', 'clearance']);
@@ -301,7 +301,7 @@ export class Figure {
       this.cueSwing = cue ? this.swingType(cue, ground, ground.clone().setY(pos.y + this.STAND), right, tennis) : null;
       if (this.ready) this.fade = 1;
       this.prevStroke = this.stroke;
-      this.stroke = cue && this.cueSwing ? { swing: this.cueSwing, pos: cue.pos.clone(), serve: cue.serve, s: -cue.dt } : null;
+      this.stroke = cue && this.cueSwing ? { swing: this.cueSwing, pos: cue.pos.clone(), serve: cue.serve, s: -cue.dt, kind: cue.kind ?? '' } : null;
     }
     if (this.stroke && cue) this.stroke.s = -cue.dt;
     if (this.prevStroke) this.prevStroke.s += dt;
@@ -510,11 +510,27 @@ export class Figure {
       new THREE.Vector3().addScaledVector(f, a).addScaledVector(r, b).addScaledVector(UP, c).normalize();
     // hand, bat long axis, red face's normal, elbow pole
     type K = { hand: THREE.Vector3; dir: THREE.Vector3; face: THREE.Vector3; pole: THREE.Vector3 };
-    const ready: K = { hand: P(chest, 0.34, 0.08, -0.3), dir: D(0.5, 0.3, 0.8), face: D(0.35, 0.9, 0), pole: D(0.15, 0.8, -0.6) };
+    // ready: elbow bent at the side, forearm level and pointing forward, bat tip a little up, red rubber out
+    const ready: K = { hand: P(chest, 0.36, 0.08, -0.3), dir: D(0.85, 0.15, 0.5), face: D(0.15, 0.95, 0), pole: D(0.15, 0.8, -0.6) };
     const pose = (k: TTStroke | null): K => {
       if (!k) return ready;
       const kf = ttKeys(k.swing, k.serve, chest, shR, P, D);
+      if (k.kind === 'push') {
+        // a push: forearm and bat reach forward over the table, the face opened under the ball (the red
+        // face up on the forehand, the black on the backhand)
+        const bh = k.swing === 'backhand' ? -1 : 1;
+        const open = D(0.75 * bh, 0, 0.6 * bh);
+        // (the blade angles across toward the free side, so the open face can look at the net)
+        kf.back = { ...kf.back, dir: D(0.5, -0.45 * bh, 0.45), face: open };
+        kf.contact = { ...kf.contact, dir: D(0.6, -0.6 * bh, 0.3), face: open };
+        kf.follow = { ...kf.follow, dir: D(0.65, -0.55 * bh, 0.35), face: open };
+      }
       const contact: K = { hand: k.pos.clone().addScaledVector(kf.contact.dir, -BLADE_REACH), ...kf.contact };
+      if (COMPACT.has(k.kind)) {
+        // over the table: the bat starts close behind the ball and goes a short way through it
+        kf.back = { ...kf.back, hand: contact.hand.clone().lerp(kf.back.hand, 0.35), dir: contact.dir.clone().lerp(kf.back.dir, 0.4) };
+        kf.follow = { ...kf.follow, hand: contact.hand.clone().lerp(kf.follow.hand, 0.4), dir: contact.dir.clone().lerp(kf.follow.dir, 0.4) };
+      }
       const poses = [ready, kf.back, contact, kf.follow, ready];
       const curve = (get: (q: K) => THREE.Vector3) => new THREE.Vector3(...spline(k.s / tempo, poses.map((q) => get(q).toArray())));
       return { hand: curve((q) => q.hand), dir: curve((q) => q.dir), face: curve((q) => q.face), pole: curve((q) => q.pole) };
@@ -539,17 +555,30 @@ export class Figure {
     if (lack > 0) hand = hand.clone().addScaledVector(f, lack);
     this.lastHand.copy(hand).sub(chest);
 
+    // the forearm leads the bat: the elbow goes where the forearm would point along the bat (a shakehand
+    // grip holds the bat about in line with the forearm), and the wrist bends only so far toward the rest
+    const want = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
+    const elbowAt = hand.clone().addScaledVector(want, -this.FORE).sub(shR);
     const joint = new THREE.Vector3();
     const end = new THREE.Vector3();
-    ik(shR, hand, this.UPPER, this.FORE, pole, joint, end);
-    // an elbow that would sink into the chest is pushed out in front instead
+    ik(shR, hand, this.UPPER, this.FORE, elbowAt.normalize().addScaledVector(pole, 0.3), joint, end);
+    // an elbow that would sink into the body is moved out: beside the body on the racket side, else in front
     const ej = joint.clone().sub(chest);
-    if (ej.dot(f) < 0.12 && Math.abs(ej.dot(r)) < this.SHOULDER) ik(shR, hand, this.UPPER, this.FORE, pole.clone().addScaledVector(f, 1.5), joint, end);
+    const side = ej.dot(r);
+    if (ej.dot(f) < 0.2 && Math.abs(side) < this.SHOULDER + 0.08)
+      ik(shR, hand, this.UPPER, this.FORE, side > 0.1 ? pole.clone().addScaledVector(r, 1.5) : pole.clone().addScaledVector(f, 1.5).addScaledVector(r, 1.0), joint, end);
     this.bones.upperR.place(shR, joint);
     this.bones.foreR.place(joint, end);
     this.hands[1].position.copy(end);
-    const y = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
-    this.racket.quaternion.copy(quat);
+    const fore = end.clone().sub(joint).normalize();
+    const bend = Math.acos(clamp(fore.dot(want), -1, 1));
+    const y = fore.clone();
+    if (bend > 1e-4) {
+      const axis = new THREE.Vector3().crossVectors(fore, want);
+      if (axis.lengthSq() > 1e-10) y.applyAxisAngle(axis.normalize(), Math.min(bend, WRIST));
+    }
+    const face = new THREE.Vector3(0, 0, 1).applyQuaternion(quat);
+    this.racket.quaternion.copy(Figure.batQuat(y, face));
     this.racket.position.copy(end).addScaledVector(y, -0.06);
 
     // free arm: out in front for balance through the stroke, swinging when running; holds the ball to serve
@@ -890,7 +919,10 @@ function keyframes(sw: Swing, chest: THREE.Vector3, pelvis: THREE.Vector3, shR: 
 }
 
 const BLADE_REACH = 0.12;         // hand to the middle of a table tennis blade
-interface TTStroke { swing: Swing; pos: THREE.Vector3; serve: boolean; s: number }   // s: seconds from contact
+const WRIST = 0.75;               // how far (radians) the wrist bends the bat off the forearm's line
+interface TTStroke { swing: Swing; pos: THREE.Vector3; serve: boolean; s: number; kind: string }   // s: seconds from contact
+// short strokes played over or close to the table: a small backswing and follow-through
+const COMPACT = new Set(['push', 'block', 'flick']);
 
 /**
  * Table tennis strokes for a right-hander in the turned-chest frame (P: a point off an origin by
@@ -907,24 +939,24 @@ function ttKeys(sw: Swing, serve: boolean, chest: THREE.Vector3, shR: THREE.Vect
     return {
       back: { hand: P(chest, 0.26, -0.1, -0.3), dir: D(0.2, -0.9, -0.2), face: D(-0.85, 0, 0.4), pole: D(0.7, 0.7, -0.2) },
       contact: { dir: D(0.35, -0.75, 0.45), face: D(-0.9, 0, 0.3), pole: D(0.7, 0.7, -0.2) },
-      follow: { hand: P(shR, 0.42, 0.02, 0.05), dir: D(0.5, 0.3, 0.8), face: D(-0.7, 0.4, -0.1), pole: D(0.5, 0.8, -0.3) },
+      follow: { hand: P(shR, 0.42, 0.02, -0.05), dir: D(0.85, 0.3, 0.4), face: D(-0.4, 0.1, 0.9), pole: D(0.5, 0.8, -0.3) },
     };
-  if (sw === 'under' && serve)
+  if (sw === 'under' && serve)      // backspin serve: bat up by the shoulder, face open, chopped down under the ball
     return {
-      back: { hand: P(shR, 0.12, 0.12, 0.02), dir: D(-0.2, 0.75, 0.6), face: D(0.4, 0, 0.9), pole: D(-0.2, 0.8, -0.5) },
-      contact: { dir: D(0.45, 0.85, 0.0), face: D(0.25, 0, 0.95), pole: D(0, 0.8, -0.6) },
-      follow: { hand: P(chest, 0.42, 0.02, -0.32), dir: D(0.8, 0.5, 0.2), face: D(0.2, -0.3, 0.9), pole: D(0.2, 0.8, -0.6) },
+      back: { hand: P(shR, 0.16, 0.08, -0.02), dir: D(0.45, 0.15, 0.88), face: D(-0.35, 0.1, 0.93), pole: D(-0.1, 0.6, -0.8) },
+      contact: { dir: D(0.85, -0.15, -0.35), face: D(0.3, 0, 0.95), pole: D(-0.1, 0.7, -0.7) },
+      follow: { hand: P(chest, 0.45, -0.04, -0.32), dir: D(0.8, -0.45, -0.25), face: D(0.3, -0.15, 0.94), pole: D(0, 0.7, -0.7) },
     };
-  if (sw === 'under')
+  if (sw === 'under')               // a ball below the table top: lifted from underneath, face open
     return {
-      back: { hand: P(shR, -0.02, 0.22, -0.55), dir: D(-0.1, 0.8, -0.55), face: D(0.75, 0, 0.6), pole: D(-0.1, 0.8, -0.5) },
-      contact: { dir: D(0.3, 0.9, -0.2), face: D(0.6, 0, 0.8), pole: D(0, 0.8, -0.5) },
-      follow: { hand: P(chest, 0.35, 0.05, 0.3), dir: D(0.3, 0.1, 0.95), face: D(0.75, -0.3, 0.3), pole: D(0.3, 0.8, -0.5) },
+      back: { hand: P(shR, -0.04, 0.2, -0.6), dir: D(0.2, 0.3, -0.92), face: D(0.85, 0, 0.4), pole: D(-0.1, 0.8, -0.6) },
+      contact: { dir: D(0.6, 0.45, -0.35), face: D(0.7, 0, 0.7), pole: D(0, 0.8, -0.6) },
+      follow: { hand: P(chest, 0.42, 0.05, 0.05), dir: D(0.7, 0.1, 0.7), face: D(0.75, -0.3, 0.3), pole: D(0.4, 0.7, -0.5) },
     };
   // forehand (and anything overhead: a smash is a forehand from higher up)
   return {
-    back: { hand: P(shR, -0.08, 0.24, -0.38), dir: D(-0.35, 0.65, -0.55), face: D(0.75, 0, -0.55), pole: D(-0.1, 0.8, -0.6) },
-    contact: { dir: D(0.3, 0.75, 0.45), face: D(0.9, 0, -0.3), pole: D(0, 0.8, -0.6) },
-    follow: { hand: P(chest, 0.46, 0.0, 0.24), dir: D(0.25, -0.45, 0.85), face: D(0.6, -0.6, 0), pole: D(0.6, 0.6, -0.4) },
+    back: { hand: P(shR, -0.08, 0.24, -0.38), dir: D(-0.5, 0.3, -0.8), face: D(0.75, 0, -0.55), pole: D(-0.1, 0.8, -0.6) },
+    contact: { dir: D(0.45, 0.6, 0.45), face: D(0.9, 0, -0.3), pole: D(0, 0.8, -0.6) },
+    follow: { hand: P(chest, 0.44, -0.05, 0.0), dir: D(0.5, -0.7, 0.45), face: D(0.6, -0.6, 0), pole: D(0.6, 0.6, -0.4) },
   };
 }
