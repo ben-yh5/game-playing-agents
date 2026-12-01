@@ -134,6 +134,21 @@ export class Figure {
   private lastHand = new THREE.Vector3();   // relative to the chest
   private lastDir = new THREE.Vector3(0, 1, 0);
   private lastTwist = 0;
+  private lastGround = new THREE.Vector3();
+  // table tennis: the stroke being played and the one before it, which keeps playing while it fades
+  private stroke: TTStroke | null = null;
+  private lastOff = new THREE.Vector3();     // the free hand, relative to the chest
+  private prevStroke: TTStroke | null = null;
+
+  /** table tennis: the bat's long axis and its red (forehand) face as one orientation */
+  private static batQuat(dir: THREE.Vector3, face: THREE.Vector3) {
+    const y = dir.clone().normalize();
+    let z = face.clone().addScaledVector(y, -face.dot(y));
+    if (z.lengthSq() < 1e-6) z = new THREE.Vector3(0, 0, 1).addScaledVector(y, -y.z);
+    z.normalize();
+    const x = new THREE.Vector3().crossVectors(y, z);
+    return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+  }
 
   constructor(shirt: string, sport: string, bodyDims?: { height: number; span: number; hand: number }) {
     if (bodyDims) {
@@ -226,7 +241,16 @@ export class Figure {
     const black = new THREE.Mesh(face, matte(C.rubberBlack));
     black.position.set(0, handle + 0.072, -0.0035);
     black.rotation.y = Math.PI;
-    g.add(grip, blade, red, black);
+    // shakehand grip: the thumb rests on the red (forehand) rubber by the handle, the index finger
+    // along the bottom of the black (backhand) rubber
+    const finger = (len: number) => new THREE.Mesh(new THREE.CapsuleGeometry(0.009, len, 3, 8), matte(C.skin));
+    const thumb = finger(0.03);
+    thumb.position.set(0.012, handle + 0.012, 0.011);
+    thumb.rotation.z = -0.5;
+    const index = finger(0.055);
+    index.position.set(-0.004, handle + 0.012, -0.011);
+    index.rotation.z = Math.PI / 2 - 0.25;
+    g.add(grip, blade, red, black, thumb, index);
     return g;
   }
 
@@ -252,6 +276,10 @@ export class Figure {
     const speed = Math.hypot(vel.x, vel.z);
     const k = Math.min(speed / 4, 1);
     const air = pos.y > 0.02;
+    const tt = sport === 'table_tennis';
+    // placed somewhere new (the next point, or a scrub): stand there with both feet planted
+    if (this.ready && ground.distanceTo(this.lastGround) > 0.4) this.ready = false;
+    this.lastGround.copy(ground);
 
     // ---- facing: toward the opponent, smoothed
     const target = Math.atan2(face.x - pos.x, face.z - pos.z);
@@ -272,7 +300,11 @@ export class Figure {
       this.cueKey = key;
       this.cueSwing = cue ? this.swingType(cue, ground, ground.clone().setY(pos.y + this.STAND), right, tennis) : null;
       if (this.ready) this.fade = 1;
+      this.prevStroke = this.stroke;
+      this.stroke = cue && this.cueSwing ? { swing: this.cueSwing, pos: cue.pos.clone(), serve: cue.serve, s: -cue.dt } : null;
     }
+    if (this.stroke && cue) this.stroke.s = -cue.dt;
+    if (this.prevStroke) this.prevStroke.s += dt;
     if (cue) {
       s = -cue.dt;
       swing = this.cueSwing;
@@ -285,7 +317,7 @@ export class Figure {
     const toBall = cue ? cue.pos.clone().sub(ground).setY(0) : new THREE.Vector3();
     const far = cue ? clamp(toBall.length() - 0.75, 0, 0.9) : 0;
     const low = cue ? clamp(1.0 - cue.pos.y, 0, 0.6) : 0;
-    const crouch = 0.07 + 0.05 * k + w * (0.12 * far + 0.25 * low);
+    const crouch = (tt ? 0.14 : 0.07) + 0.05 * k + w * (0.12 * far + 0.25 * low);
     this.phase += dt * (4 + speed * 2.4);
     const bob = air ? 0 : Math.abs(Math.sin(this.phase)) * 0.025 * k;
     const pelvis = ground.clone().setY(pos.y + this.STAND - crouch + bob);
@@ -305,7 +337,7 @@ export class Figure {
         under: [-0.3, 0.0, 0.2],
       };
       const [tb, tc, tf] = TW[swing];
-      twist = track(s / tempo, 0, tb, tc, tf);
+      twist = track(s / tempo, 0, tb, tc, tf) * this.hand;     // a lefty turns the other way
     }
     twist += (this.lastTwist - twist) * blend;
     this.lastTwist = twist;
@@ -319,7 +351,7 @@ export class Figure {
 
     // ---- feet: plant, and step toward a home under the hips (lunge toward far balls)
     const homes = [-1, 1].map((sd, i) => {
-      const h = ground.clone().addScaledVector(right, sd * 0.17).addScaledVector(fwd, i ? 0.06 : -0.06);
+      const h = ground.clone().addScaledVector(right, sd * (tt ? 0.24 : 0.17)).addScaledVector(fwd, i ? 0.06 : -0.06);
       h.addScaledVector(vel, 0.12);
       if (i === 1 && cue && far > 0.15 && s > -0.35 && s < 0.25) {
         h.copy(ground).addScaledVector(toBall.clone().normalize(), Math.min(0.35 + far, 1.0));
@@ -374,81 +406,85 @@ export class Figure {
       shoe.rotation.set(0, this.yaw, 0);
     });
 
-    // ---- racket arm: hand position and racket direction from the swing keyframes
-    const ready: Key = {
-      hand: chest.clone().addScaledVector(fTw, 0.3).addScaledVector(rTw, 0.12).addScaledVector(UP, -0.3),
-      dir: UP.clone().multiplyScalar(0.75).addScaledVector(fTw, 0.55).normalize(),
-    };
-    let cur = ready;
-    let elbowPole = rTw.clone().multiplyScalar(0.7).addScaledVector(UP, -0.5).addScaledVector(fTw, -0.2);
-    let offHand = chest.clone().addScaledVector(fTw, 0.28).addScaledVector(rTw, -0.02).addScaledVector(UP, -0.25);
-
-    if (swing && cue) {
-      const toC = cue.pos.clone().sub(shR);
-      const contact: Key = {
-        hand: shR.clone().addScaledVector(toC.clone().normalize(),
-          clamp(toC.length() - this.racketLen * 0.8, 0.25, this.UPPER + this.FORE - 0.01)),
-        dir: toC.clone().normalize(),
+    if (tt) this.ttArms(dt, chest, shL, shR, fTw, rTw, tempo, blend, hold, k > 0.3 && !air);
+    else {
+      // ---- racket arm: hand position and racket direction from the swing keyframes
+      const ready: Key = {
+        hand: chest.clone().addScaledVector(fTw, 0.3).addScaledVector(rTw, 0.12).addScaledVector(UP, -0.3),
+        dir: UP.clone().multiplyScalar(0.75).addScaledVector(fTw, 0.55).normalize(),
       };
-      const kf = keyframes(swing, chest, pelvis, shR, fwd, right, amp);
-      // one smooth curve through the poses: the racket swings through the ball instead of stopping on it
-      const poses = [ready, kf.back, contact, kf.follow, ready];
-      const h = spline(s / tempo, poses.map((q) => q.hand.toArray()));
-      const dr = spline(s / tempo, poses.map((q) => q.dir.toArray()));
-      cur = { hand: new THREE.Vector3(...h), dir: new THREE.Vector3(...dr).normalize() };
-      if (swing === 'overhead') {
-        elbowPole = rTw.clone().multiplyScalar(0.6).addScaledVector(UP, 0.3).addScaledVector(fTw, -0.3);
-        // off arm points at the ball (or the toss) before the hit
-        if (s < 0.05) offHand = shL.clone().addScaledVector(cue.pos.clone().sub(shL).normalize(), 0.52);
-      } else if (s < 0.1) {
-        offHand = shL.clone()
-          .addScaledVector(fTw.clone().multiplyScalar(0.8).addScaledVector(rTw, -0.4).normalize(), 0.45)
-          .addScaledVector(UP, -0.12);
+      let cur = ready;
+      let elbowPole = rTw.clone().multiplyScalar(0.7).addScaledVector(UP, -0.5).addScaledVector(fTw, -0.2);
+      let offHand = chest.clone().addScaledVector(fTw, 0.28).addScaledVector(rTw, -0.02).addScaledVector(UP, -0.25);
+
+      if (swing && cue) {
+        const toC = cue.pos.clone().sub(shR);
+        const contact: Key = {
+          hand: shR.clone().addScaledVector(toC.clone().normalize(),
+            clamp(toC.length() - this.racketLen * 0.8, 0.25, this.UPPER + this.FORE - 0.01)),
+          dir: toC.clone().normalize(),
+        };
+        const kf = keyframes(swing, chest, pelvis, shR, fwd, right, amp);
+        // one smooth curve through the poses: the racket swings through the ball instead of stopping on it
+        const poses = [ready, kf.back, contact, kf.follow, ready];
+        const h = spline(s / tempo, poses.map((q) => q.hand.toArray()));
+        const dr = spline(s / tempo, poses.map((q) => q.dir.toArray()));
+        cur = { hand: new THREE.Vector3(...h), dir: new THREE.Vector3(...dr).normalize() };
+        if (swing === 'overhead') {
+          elbowPole = rTw.clone().multiplyScalar(0.6).addScaledVector(UP, 0.3).addScaledVector(fTw, -0.3);
+          // off arm points at the ball (or the toss) before the hit
+          if (s < 0.05) offHand = shL.clone().addScaledVector(cue.pos.clone().sub(shL).normalize(), 0.52);
+        } else if (s < 0.1) {
+          offHand = shL.clone()
+            .addScaledVector(fTw.clone().multiplyScalar(0.8).addScaledVector(rTw, -0.4).normalize(), 0.45)
+            .addScaledVector(UP, -0.12);
+        }
+      } else if (k > 0.3 && !air) {
+        // running: off arm pumps with the legs
+        offHand = shL.clone().addScaledVector(UP, -0.42).addScaledVector(fwd, 0.22 * Math.sin(this.phase))
+          .addScaledVector(right, -0.05);
       }
-    } else if (k > 0.3 && !air) {
-      // running: off arm pumps with the legs
-      offHand = shL.clone().addScaledVector(UP, -0.42).addScaledVector(fwd, 0.22 * Math.sin(this.phase))
-        .addScaledVector(right, -0.05);
-    }
 
-    if (blend > 0) {
-      cur = {
-        hand: cur.hand.clone().lerp(chest.clone().add(this.lastHand), blend),
-        dir: cur.dir.clone().lerp(this.lastDir, blend).normalize(),
-      };
-    }
-    if (swing && cue) {
-      // through contact the arm stays long and the hand sweeps round the shoulder (a straight line from
-      // contact to the follow-through would fold the elbow up against the chest)
-      const st = s / tempo;
-      const on = st < 0 ? clamp((st + 0.55) / 0.15, 0, 1) : clamp((0.7 - st) / 0.2, 0, 1);
-      const toH = cur.hand.clone().sub(shR);
-      // elbow at least ~95 degrees through the stroke, ~130 at contact
-      const minL = (this.UPPER + this.FORE) * ease(on) * (0.75 + 0.15 * Math.exp(-((st / 0.1) ** 2)));
-      if (toH.length() < minL) cur = { hand: shR.clone().addScaledVector(toH.normalize(), minL), dir: cur.dir };
-    }
-    this.lastHand.copy(cur.hand).sub(chest);
-    this.lastDir.copy(cur.dir);
-    ik(shR, cur.hand, this.UPPER, this.FORE, elbowPole, joint, end);
-    this.bones.upperR.place(shR, joint);
-    this.bones.foreR.place(joint, end);
-    this.hands[1].position.copy(end);
+      if (blend > 0) {
+        cur = {
+          hand: cur.hand.clone().lerp(chest.clone().add(this.lastHand), blend),
+          dir: cur.dir.clone().lerp(this.lastDir, blend).normalize(),
+        };
+      }
+      if (swing && cue) {
+        // through contact the arm stays long and the hand sweeps round the shoulder (a straight line from
+        // contact to the follow-through would fold the elbow up against the chest)
+        const st = s / tempo;
+        const on = st < 0 ? clamp((st + 0.55) / 0.15, 0, 1) : clamp((0.7 - st) / 0.2, 0, 1);
+        const toH = cur.hand.clone().sub(shR);
+        // elbow at least ~95 degrees through the stroke, ~130 at contact
+        const minL = (this.UPPER + this.FORE) * ease(on) * (0.75 + 0.15 * Math.exp(-((st / 0.1) ** 2)));
+        if (toH.length() < minL) cur = { hand: shR.clone().addScaledVector(toH.normalize(), minL), dir: cur.dir };
+      }
+      this.lastHand.copy(cur.hand).sub(chest);
+      this.lastDir.copy(cur.dir);
+      ik(shR, cur.hand, this.UPPER, this.FORE, elbowPole, joint, end);
+      this.bones.upperR.place(shR, joint);
+      this.bones.foreR.place(joint, end);
+      this.hands[1].position.copy(end);
 
-    const offPole = rTw.clone().multiplyScalar(-0.6).addScaledVector(UP, -0.6).addScaledVector(fTw, -0.2);
-    if (hold) offHand = hold.clone().addScaledVector(UP, -0.07);     // the serve: the ball sits in the free hand
-    ik(shL, offHand, this.UPPER, this.FORE, offPole, joint, end);
-    this.bones.upperL.place(shL, joint);
-    this.bones.foreL.place(joint, end);
-    this.hands[0].position.copy(end);
+      const offPole = rTw.clone().multiplyScalar(-0.6).addScaledVector(UP, -0.6).addScaledVector(fTw, -0.2);
+      if (hold) offHand = hold.clone().addScaledVector(UP, -0.07);     // the serve: the ball sits in the free hand
+      ik(shL, offHand, this.UPPER, this.FORE, offPole, joint, end);
+      this.bones.upperL.place(shL, joint);
+      this.bones.foreL.place(joint, end);
+      this.hands[0].position.copy(end);
 
-    // racket: long axis along the swing direction, string face turned toward the net
-    const y = cur.dir.clone();
-    let z = fwd.clone().addScaledVector(y, -fwd.dot(y));
-    if (z.lengthSq() < 1e-4) z = right.clone().addScaledVector(y, -right.dot(y));
-    z.normalize();
-    const x = new THREE.Vector3().crossVectors(y, z);
-    this.racket.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
-    this.racket.position.copy(this.hands[1].position).addScaledVector(y, -0.06);
+      // racket: long axis along the swing direction, string face turned toward the net
+      const y = cur.dir.clone();
+      let z = fwd.clone().addScaledVector(y, -fwd.dot(y));
+      if (z.lengthSq() < 1e-4) z = right.clone().addScaledVector(y, -right.dot(y));
+      z.normalize();
+      const x = new THREE.Vector3().crossVectors(y, z);
+      this.racket.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+      this.racket.position.copy(this.hands[1].position).addScaledVector(y, -0.06);
+
+    }
 
     // ---- trunk and head
     this.bones.hips.place(pelvis.clone().addScaledVector(UP, -0.08), pelvis.clone().addScaledVector(spine, 0.1), fwd);
@@ -457,6 +493,77 @@ export class Figure {
     this.bones.neck.place(chest, neckTop);
     this.head.position.copy(neckTop).addScaledVector(spine, 0.1);
     this.head.rotation.set(0, this.yaw + twist * 0.4, 0);
+  }
+
+  /**
+   * Table tennis arms (shakehand grip): the hand holds the bat in the palm, the red rubber faces
+   * the net on the forehand and the black rubber on the backhand (the wrist turns between them),
+   * the elbow stays out from the body, and the hand never crosses through the chest. The stroke is
+   * one smooth curve ready -> backswing -> contact -> follow-through -> ready, in the turned-chest
+   * frame; s is seconds from contact at stroke tempo.
+   */
+  private ttArms(dt: number, chest: THREE.Vector3, shL: THREE.Vector3, shR: THREE.Vector3, f: THREE.Vector3, r: THREE.Vector3,
+                 tempo: number, blend: number, hold: THREE.Vector3 | null, running: boolean) {
+    const P = (o: THREE.Vector3, a: number, b: number, c: number) =>
+      o.clone().addScaledVector(f, a).addScaledVector(r, b).addScaledVector(UP, c);
+    const D = (a: number, b: number, c: number) =>
+      new THREE.Vector3().addScaledVector(f, a).addScaledVector(r, b).addScaledVector(UP, c).normalize();
+    // hand, bat long axis, red face's normal, elbow pole
+    type K = { hand: THREE.Vector3; dir: THREE.Vector3; face: THREE.Vector3; pole: THREE.Vector3 };
+    const ready: K = { hand: P(chest, 0.34, 0.08, -0.3), dir: D(0.5, 0.3, 0.8), face: D(0.35, 0.9, 0), pole: D(0.15, 0.8, -0.6) };
+    const pose = (k: TTStroke | null): K => {
+      if (!k) return ready;
+      const kf = ttKeys(k.swing, k.serve, chest, shR, P, D);
+      const contact: K = { hand: k.pos.clone().addScaledVector(kf.contact.dir, -BLADE_REACH), ...kf.contact };
+      const poses = [ready, kf.back, contact, kf.follow, ready];
+      const curve = (get: (q: K) => THREE.Vector3) => new THREE.Vector3(...spline(k.s / tempo, poses.map((q) => get(q).toArray())));
+      return { hand: curve((q) => q.hand), dir: curve((q) => q.dir), face: curve((q) => q.face), pole: curve((q) => q.pole) };
+    };
+    const cur = pose(this.stroke);
+    let quat = Figure.batQuat(cur.dir, cur.face);
+    let hand = cur.hand;
+    let pole = cur.pole;
+    if (blend > 0) {      // a new stroke: the last one fades out as it carries on (the wrist turns, it doesn't flip)
+      const was = pose(this.prevStroke);
+      hand = hand.clone().lerp(was.hand, blend);
+      quat = Figure.batQuat(was.dir, was.face).slerp(quat, 1 - blend);
+      pole = pole.clone().lerp(was.pole, blend);
+    }
+    // the hand stays in front of the chest (never through it); out beside the body it may go back,
+    // with the rule fading out smoothly so the hand never snaps
+    const rel = hand.clone().sub(chest);
+    const across = rel.dot(r);
+    const inFront = (1 - ease(clamp((across - this.SHOULDER + 0.04) / 0.18, 0, 1)))
+      * (1 - ease(clamp((-across - this.SHOULDER - 0.1) / 0.18, 0, 1)));
+    const lack = 0.22 * inFront - rel.dot(f);
+    if (lack > 0) hand = hand.clone().addScaledVector(f, lack);
+    this.lastHand.copy(hand).sub(chest);
+
+    const joint = new THREE.Vector3();
+    const end = new THREE.Vector3();
+    ik(shR, hand, this.UPPER, this.FORE, pole, joint, end);
+    // an elbow that would sink into the chest is pushed out in front instead
+    const ej = joint.clone().sub(chest);
+    if (ej.dot(f) < 0.12 && Math.abs(ej.dot(r)) < this.SHOULDER) ik(shR, hand, this.UPPER, this.FORE, pole.clone().addScaledVector(f, 1.5), joint, end);
+    this.bones.upperR.place(shR, joint);
+    this.bones.foreR.place(joint, end);
+    this.hands[1].position.copy(end);
+    const y = new THREE.Vector3(0, 1, 0).applyQuaternion(quat);
+    this.racket.quaternion.copy(quat);
+    this.racket.position.copy(end).addScaledVector(y, -0.06);
+
+    // free arm: out in front for balance through the stroke, swinging when running; holds the ball to serve
+    let off = P(shL, 0.32, -0.1, -0.28);
+    if (running && !this.stroke) off = P(shL, 0.1, -0.05, -0.4);
+    // (eased toward where it wants to be: it doesn't snap between standing and running)
+    const first = this.lastOff.lengthSq() === 0;
+    off = chest.clone().add(this.lastOff.lerp(off.clone().sub(chest), first ? 1 : Math.min(1, dt * 10)));
+    if (hold) off = hold.clone().addScaledVector(UP, -0.07);
+    const offPole = D(-0.2, -0.6, -0.6);
+    ik(shL, off, this.UPPER, this.FORE, offPole, joint, end);
+    this.bones.upperL.place(shL, joint);
+    this.bones.foreL.place(joint, end);
+    this.hands[0].position.copy(end);
   }
 
   /** Team sports: the same body, with kicks, tackles, keeper hands and volleyball contacts
@@ -780,4 +887,44 @@ function keyframes(sw: Swing, chest: THREE.Vector3, pelvis: THREE.Vector3, shR: 
         follow: { hand: at(chest, 0.35, 0.1, 0.25), dir: v(0.45, 0.0, 0.85).normalize() },
       };
   }
+}
+
+const BLADE_REACH = 0.12;         // hand to the middle of a table tennis blade
+interface TTStroke { swing: Swing; pos: THREE.Vector3; serve: boolean; s: number }   // s: seconds from contact
+
+/**
+ * Table tennis strokes for a right-hander in the turned-chest frame (P: a point off an origin by
+ * forward, right, up; D: a direction): backswing and follow-through poses, and the bat's direction,
+ * red-face normal and elbow pole at contact (the contact hand is placed so the blade meets the ball).
+ *   forehand: back beside the hip, blade down and back, face closed; through to in front of the forehead
+ *   backhand: back in front of the belly, blade to the left, black face forward; out toward the target
+ *   under (serve): bat high, open face, chopping down and forward under the ball; (other low balls) a lift
+ */
+function ttKeys(sw: Swing, serve: boolean, chest: THREE.Vector3, shR: THREE.Vector3,
+                P: (o: THREE.Vector3, a: number, b: number, c: number) => THREE.Vector3,
+                D: (a: number, b: number, c: number) => THREE.Vector3) {
+  if (sw === 'backhand')
+    return {
+      back: { hand: P(chest, 0.26, -0.1, -0.3), dir: D(0.2, -0.9, -0.2), face: D(-0.85, 0, 0.4), pole: D(0.7, 0.7, -0.2) },
+      contact: { dir: D(0.35, -0.75, 0.45), face: D(-0.9, 0, 0.3), pole: D(0.7, 0.7, -0.2) },
+      follow: { hand: P(shR, 0.42, 0.02, 0.05), dir: D(0.5, 0.3, 0.8), face: D(-0.7, 0.4, -0.1), pole: D(0.5, 0.8, -0.3) },
+    };
+  if (sw === 'under' && serve)
+    return {
+      back: { hand: P(shR, 0.12, 0.12, 0.02), dir: D(-0.2, 0.75, 0.6), face: D(0.4, 0, 0.9), pole: D(-0.2, 0.8, -0.5) },
+      contact: { dir: D(0.45, 0.85, 0.0), face: D(0.25, 0, 0.95), pole: D(0, 0.8, -0.6) },
+      follow: { hand: P(chest, 0.42, 0.02, -0.32), dir: D(0.8, 0.5, 0.2), face: D(0.2, -0.3, 0.9), pole: D(0.2, 0.8, -0.6) },
+    };
+  if (sw === 'under')
+    return {
+      back: { hand: P(shR, -0.02, 0.22, -0.55), dir: D(-0.1, 0.8, -0.55), face: D(0.75, 0, 0.6), pole: D(-0.1, 0.8, -0.5) },
+      contact: { dir: D(0.3, 0.9, -0.2), face: D(0.6, 0, 0.8), pole: D(0, 0.8, -0.5) },
+      follow: { hand: P(chest, 0.35, 0.05, 0.3), dir: D(0.3, 0.1, 0.95), face: D(0.75, -0.3, 0.3), pole: D(0.3, 0.8, -0.5) },
+    };
+  // forehand (and anything overhead: a smash is a forehand from higher up)
+  return {
+    back: { hand: P(shR, -0.08, 0.24, -0.38), dir: D(-0.35, 0.65, -0.55), face: D(0.75, 0, -0.55), pole: D(-0.1, 0.8, -0.6) },
+    contact: { dir: D(0.3, 0.75, 0.45), face: D(0.9, 0, -0.3), pole: D(0, 0.8, -0.6) },
+    follow: { hand: P(chest, 0.46, 0.0, 0.24), dir: D(0.25, -0.45, 0.85), face: D(0.6, -0.6, 0), pole: D(0.6, 0.6, -0.4) },
+  };
 }
