@@ -12,8 +12,9 @@ if __name__ == "__main__":
         subprocess.run(["tmux", "respawn-pane", "-k", "-t", "rally", SITE], check=True)
     else:
         subprocess.run(["tmux", "new-session", "-d", "-s", "rally", SITE], check=True)
-    code = hashlib.sha256(b"".join(f.read_bytes() for f in sorted([*(ROOT / "sim").glob("*"),
-                                                                    ROOT / "server" / "bots.py", ROOT / "server" / "rate.py"]))).hexdigest()
+    sources = sorted([*(ROOT / "sim").glob("*.py"), *(ROOT / "sim").glob("*.json"),
+                      ROOT / "server" / "bots.py", ROOT / "server" / "rate.py"])
+    code = hashlib.sha256(b"".join(f.read_bytes() for f in sources)).hexdigest()
     stamp = ROOT / "runs" / "pool" / "code"
     if stamp.exists() and stamp.read_text() == code:
         print("site restarted; the bot pools are up to date")
