@@ -21,6 +21,7 @@ Agent ids: "scripted" (the baseline bot), "rand/<sport>/<seed>" for a random bot
   client -> start_tournament {sport, entrants: [id]}  16 bots: these, then random ones
   client -> tournament {id}                           one in full; tournament {t} goes to every
                                                       viewer whenever one changes
+  client -> delete_tournament {id}                    tournament_deleted {id, sport} goes to every viewer
   client -> replay {id, round, match}                 watch a tournament match (then pull)
 
 Team sports (soccer_3v3, volleyball, basketball; their constants carry "kind" and "n"):
@@ -522,6 +523,7 @@ def even_pair(sport, rng=np.random):
 
 
 VIEWERS = set()
+DELETED = set()       # tournaments deleted while playing: they stop where they are
 EXEC = None           # worker processes for tournament matches (started on the first tournament)
 WORKERS = 8
 
@@ -539,6 +541,8 @@ async def run_tournament(t):
     loop = asyncio.get_running_loop()
     for r, ms in enumerate(t["rounds"]):
         todo = [j for j, m in enumerate(ms) if m["winner"] is None]
+        if t["id"] in DELETED:
+            return
         if not todo:
             continue
         for j in todo:
@@ -553,16 +557,22 @@ async def run_tournament(t):
         for fut in asyncio.as_completed([one(j) for j in todo]):
             try:
                 j, res = await fut
-            except Exception as e:          # a broken match stops the tournament where it is
+            except Exception as e:
+                if t["id"] in DELETED:
+                    return          # a broken match stops the tournament where it is
                 t["status"] = "failed"
                 t["error"] = f"{type(e).__name__}: {e}"
                 tournament.save(RUNS, t)
                 send_all({"type": "tournament", "t": t})
                 raise
+            if t["id"] in DELETED:
+                return
             ms[j].update(winner=res["winner"], score=res["score"], status="done")
             tournament.save(RUNS, t)
             send_all({"type": "tournament", "t": t})
         tournament.advance(t, r)
+    if t["id"] in DELETED:
+        return
     tournament.save(RUNS, t)
     send_all({"type": "tournament", "t": t})
 
@@ -625,6 +635,12 @@ async def serve(ws):
                 t = tournament.new(RUNS, msg["sport"], [str(x) for x in msg.get("entrants", [])])
                 send_all({"type": "tournament", "t": t})
                 asyncio.create_task(run_tournament(t))
+            elif kind == "delete_tournament":
+                tid = str(msg["id"])
+                sport = tournament.load(RUNS, tid)["sport"]
+                DELETED.add(tid)
+                tournament.delete(RUNS, tid)
+                send_all({"type": "tournament_deleted", "id": tid, "sport": sport})
         except ValueError as e:         # bad request from the dashboard: report it, keep the socket
             await ws.send(json.dumps({"type": "error", "message": str(e)}))
         except Exception as e:          # report to the viewer instead of dropping the socket

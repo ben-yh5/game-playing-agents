@@ -87,7 +87,7 @@ export class TournamentPage extends Page {
       return `<div class="t-side ${won ? 'won' : m.winner !== null ? 'lost' : ''}"><span class="t-seed">${e ? e.seed : ''}</span>
         <span class="t-name">${e ? esc(e.name) : '<span class="muted">—</span>'}</span><span class="t-score">${m.score ? m.score[i] : ''}</span></div>`;
     };
-    el.innerHTML = `<div class="t-status muted">${when(t.created)} · ${status}</div>
+    el.innerHTML = `<div class="t-status muted">${when(t.created)} · ${status} · <button class="danger" id="tDel">Delete</button></div>
       <div class="t-bracket">${t.rounds.map((ms, r) => `<div class="t-round"><div class="t-rname">${t.round_names[r]}</div>${ms.map((m, j) => `
         <button class="t-match ${m.status}" data-r="${r}" data-j="${j}" ${m.status === 'done' ? '' : 'disabled'}
           title="${m.status === 'done' ? 'watch this match' : m.status}">${side(m, 0)}${side(m, 1)}${m.status === 'playing' ? '<i class="t-live">playing</i>' : ''}</button>`).join('')}</div>`).join('')}</div>
@@ -97,6 +97,11 @@ export class TournamentPage extends Page {
       </table></details>`;
     for (const b of el.querySelectorAll<HTMLButtonElement>('.t-match.done'))
       b.onclick = () => this.watch(t.sport, { replay: { id: t.id, round: Number(b.dataset.r), match: Number(b.dataset.j) } });
+    el.querySelector<HTMLButtonElement>('#tDel')!.onclick = () => {
+      if (!confirm(`Delete this tournament${t.status === 'playing' ? ' (it stops playing)' : ''} and its replays?`)) return;
+      this.store.send({ type: 'delete_tournament', id: t.id });
+      this.chosen.delete(t.sport);
+    };
     for (const b of el.querySelectorAll<HTMLButtonElement>('[data-edit]'))
       b.onclick = () => this.store.send({ type: 'bot', id: b.dataset.edit, sport: t.sport, fresh: true });
     return el;

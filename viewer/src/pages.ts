@@ -92,6 +92,12 @@ export class Store {
     this.changed();
   }
 
+  dropTournament(id: string, sport: string) {
+    this.full.delete(id);
+    this.lists.set(sport, (this.lists.get(sport) ?? []).filter((x) => x.id !== id));
+    this.changed();
+  }
+
   /** your bots that play this sport */
   botsFor(sport: string) {
     return this.bots.filter((b) => b.kind === kindOf(sport));

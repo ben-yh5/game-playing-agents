@@ -278,6 +278,9 @@ function onMessage(m: any) {
     case 'tournament':
       store.gotTournament(m.t);
       break;
+    case 'tournament_deleted':
+      store.dropTournament(m.id, m.sport);
+      break;
     case 'error':
       pb.pending = false;
       setLoading(null);

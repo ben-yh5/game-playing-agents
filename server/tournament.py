@@ -9,6 +9,7 @@ r<round>-<match>.json.gz.
 import gzip
 import json
 import secrets
+import shutil
 import time
 from pathlib import Path
 
@@ -37,6 +38,14 @@ def save(runs: Path, t: dict):
 
 def load(runs: Path, tid: str) -> dict:
     return json.loads((folder(runs, tid) / "state.json").read_text())
+
+
+def delete(runs: Path, tid: str):
+    """Remove a tournament and its replays."""
+    f = folder(runs, tid)
+    if f.parent != Path(runs) / "tournaments" or not (f / "state.json").exists():
+        raise ValueError(f"no tournament {tid}")
+    shutil.rmtree(f)
 
 
 def listing(runs: Path, sport: str) -> list:

@@ -37,3 +37,11 @@ def test_a_short_tennis_set_is_tallied_in_games():
     sc = lambda g, s: {"score": {"games": g, "sets": s}}
     pts = [sc([0, 0], [0, 0]), sc([1, 0], [0, 0]), sc([1, 1], [0, 0]), sc([0, 0], [1, 0])]
     assert T.tally("tennis", pts) == [2, 1]
+
+
+def test_a_deleted_tournament_is_gone_from_the_listing(tmp_path):
+    keep = T.new(tmp_path, "table_tennis", [], seed=0)
+    gone = T.new(tmp_path, "table_tennis", [], seed=1)
+    T.delete(tmp_path, gone["id"])
+    assert [x["id"] for x in T.listing(tmp_path, "table_tennis")] == [keep["id"]]
+    assert not T.folder(tmp_path, gone["id"]).exists()
