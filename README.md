@@ -52,7 +52,7 @@ uv run pytest
 ## Run on a GPU desktop over Tailscale
 
 The site runs on the desktop; any device on your tailnet just opens a URL. `scripts/deploy.sh`
-copies the code there, restarts the site and re-rates the pools.
+copies the code there, restarts the site and re-rates the pools (`DEPLOY_HOST=<desktop> scripts/deploy.sh`).
 
 ```bash
 # on the desktop (Linux or WSL2, NVIDIA driver installed)
