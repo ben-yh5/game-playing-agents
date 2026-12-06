@@ -11,12 +11,10 @@ import { esc, kindOf, Store, prettySport } from './pages';
 import { TournamentPage } from './tournament';
 import type { Bot, Ev, Frame, Score, SportConsts } from './types';
 
-// local dev: the sim server on <host>:8777 (or ?port=); served over https (e.g. tailscale serve):
-// the same origin at /ws; ?server=wss://... overrides both
+// the sim runs in this page (a worker: src/local); ?server=ws://host:8777 uses the Python sim server
+// (server/app.py) instead
 const params = new URLSearchParams(location.search);
-const WS_PORT = params.get('port') ?? '8777';
-const WS_URL = params.get('server')
-  ?? (location.protocol === 'https:' ? `wss://${location.host}/ws` : `ws://${location.hostname || 'localhost'}:${WS_PORT}`);
+const WS_URL = params.get('server');
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 // ---------------------------------------------------------------- scene
@@ -105,7 +103,7 @@ resize();
 
 // ---------------------------------------------------------------- server link
 const pb = new Playback();
-let ws: WebSocket | null = null;
+let ws: WebSocket | Worker | null = null;
 let sports: Record<string, SportConsts> = {};
 let sport = 'badminton';
 let matchSport = '';                 // sport of the match currently loaded in the viewer
@@ -136,10 +134,16 @@ function toast(msg: string) {
 }
 
 function send(o: object) {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o));
+  if (ws instanceof Worker) ws.postMessage(o);
+  else if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(o));
 }
 
 function connect() {
+  if (!WS_URL) {
+    ws = new Worker(new URL('./local/worker.ts', import.meta.url), { type: 'module' });
+    ws.onmessage = (e) => onMessage(e.data);
+    return;
+  }
   setLoading('Connecting to the sim server…', `${WS_URL} — start it with: uv run python -m server.app`);
   ws = new WebSocket(WS_URL);
   ws.onmessage = (e) => onMessage(JSON.parse(e.data));
