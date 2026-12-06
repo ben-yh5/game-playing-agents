@@ -160,7 +160,7 @@ export class TeamSession implements Advancing {
             if (flags.catch || flags.steal) this.thrown = [null, -1];
             else if (!flags.block) this.thrown = [flags.shot ? 'shot' : 'pass', team];
           }
-          events.push({ type: 'hit', t, player: i, team, serve, speed: ev.launch_speed, pos: bp,
+          events.push({ type: 'hit', t, player: i, team, serve, speed: ev.launch_speed, pos: bp, vel: bv,
             kind: classify_team(sp, team, bp, bv, f.p_z[i], this.seq[1], norm(this.bv_prev), flags) });
           if (flags.release) holder_before = -1;
         }

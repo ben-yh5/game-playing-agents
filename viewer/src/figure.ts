@@ -24,6 +24,7 @@ export interface HitCue {
   pos: THREE.Vector3;       // contact point (three coords)
   serve: boolean;
   kind?: string;            // the contact's label from the server (pass, spike, push, loop, ...)
+  vel?: THREE.Vector3;      // team sports: the ball's velocity off the contact (three coords)
 }
 
 const KICKS = new Set(['pass', 'shot', 'touch', 'chip', 'clearance']);

@@ -457,7 +457,7 @@ class TeamSession:
                     incoming = float(np.linalg.norm(self.bv_prev))
                     events.append({
                         "type": "hit", "t": t, "player": int(i), "team": team, "serve": serve,
-                        "speed": round(float(evs.launch_speed[k]), 2), "pos": _r(bp, 3),
+                        "speed": round(float(evs.launch_speed[k]), 2), "pos": _r(bp, 3), "vel": _r(bv, 2),
                         "kind": classify_team(sp, team, bp, bv, float(pz[i]), self.seq[1], incoming, flags),
                     })
                     if flags["release"]:
