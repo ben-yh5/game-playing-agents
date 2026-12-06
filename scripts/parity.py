@@ -1,8 +1,8 @@
 """Traces of the Python sim for checking the TypeScript port (viewer/tools/parity.ts).
 
 Randomness is replaced by constants (uniform -> the middle of its range, normal -> 0), the same
-as the TypeScript sim's CONSTANT rng. Each trace is the baseline bot against a styled bot from
-fixed bodies, decision step by decision step: the full state before the step, both players'
+as the TypeScript sim's CONSTANT rng. Each trace is the baseline bot against styled bots from
+fixed bodies, in segments starting from different points, decision step by decision step: the full state before the step, both players'
 actions and the state after it. The check starts every step from Python's state, so float32
 rounding here never compounds into a different rally there.
 
@@ -42,9 +42,14 @@ from sim import env, scripted  # noqa: E402
 from sim.sports import SPORTS  # noqa: E402
 
 OUT = ROOT / "viewer" / "tools" / "parity"
-STEPS = 600                      # decision steps (30 s of play)
+STEPS = 500                      # decision steps per segment (25 s of play)
 BODIES = [[1.80, 1.84, 1.0, 0.21, 0.5, 0.25, 1.02], [1.66, 1.63, -1.0, 0.18, 0.45, 0.3, 0.97]]
-STYLE = [0.7, 0.4, 0.3, 0.6, 0.65, 0.35]
+# (player 1's style, the point to start from, player 1 never swings): player 0 is the baseline bot;
+# odd points serve from player 1. The bots rally for a long time without randomness, so in the last
+# segment player 1 lets every ball go, which ends points (and serves it misses are faults).
+SEGMENTS = [([0.7, 0.4, 0.3, 0.6, 0.65, 0.35], 0, False), ([0.2, 0.9, 0.8, 0.1, 0.3, 0.9], 1, False),
+            ([1.0, 0.0, 0.0, 1.0, 1.0, 0.0], 2, False), ([0.45, 0.6, 0.55, 0.3, 0.2, 0.6], 3, False),
+            ([0.5] * 6, 0, True)]
 
 
 def _f(x):
@@ -58,24 +63,32 @@ def state(st):
 
 def racket(name):
     sp = SPORTS[name]
-    st = env.init_state(sp, jax.random.PRNGKey(0))
-    st = env.with_bodies(st, jnp.asarray(BODIES))
-    st = env._update_pred(sp, st)
-    act = [jax.jit(lambda s: scripted.action(sp, s, 0, jax.random.PRNGKey(0))),
-           jax.jit(lambda s: scripted.action(sp, s, 1, jax.random.PRNGKey(0), jnp.asarray(STYLE)))]
+    base = jax.jit(lambda s: scripted.action(sp, s, 0, jax.random.PRNGKey(0)))
+    styled = jax.jit(lambda s, style: scripted.action(sp, s, 1, jax.random.PRNGKey(0), style))
     step = jax.jit(lambda s, a: env.step(sp, s, a))
     nxt = jax.jit(lambda s: env.next_point(sp, s))
     steps = []
+    for style, first, miss in SEGMENTS:
+        st = env.with_bodies(env.init_state(sp, jax.random.PRNGKey(0)), jnp.asarray(BODIES))
+        st = nxt(st._replace(point_idx=jnp.int32(first - 1)))
+        steps += segment(st, style, miss, base, styled, step, nxt)
+    return {"sport": name, "bodies": BODIES, "steps": steps}
+
+
+def segment(st, style, miss, base, styled, step, nxt):
+    steps = []
     for _ in range(STEPS):
-        a = jnp.stack([act[0](st), act[1](st)])
+        a = jnp.stack([base(st), styled(st, jnp.asarray(style))])
+        if miss:
+            a = a.at[1, 3].set(-1.0)
         before = state(st)
         st, ev, _ = step(st, a)
-        steps.append({"before": before, "act": _f(a), "after": state(st),
+        steps.append({"before": before, "style": style, "miss": miss, "act": _f(a), "after": state(st),
                       "hit": [bool(x) for x in ev.hit], "point_end": bool(ev.point_end)})
         if bool(ev.point_end):
             st = nxt(st)
             steps[-1]["next"] = state(st)
-    return {"sport": name, "bodies": BODIES, "style": STYLE, "steps": steps}
+    return steps
 
 
 if __name__ == "__main__":

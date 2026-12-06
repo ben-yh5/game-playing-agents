@@ -7,6 +7,7 @@
     "dev": "vite --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "check:parity": "esbuild tools/parity.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/parity.mjs && node node_modules/.cache/parity.mjs",
     "check:strokes": "esbuild tools/strokes.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/strokes.mjs && node node_modules/.cache/strokes.mjs"
   },
   "dependencies": {
