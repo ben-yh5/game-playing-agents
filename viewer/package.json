@@ -7,7 +7,10 @@
     "dev": "vite --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
-    "check:strokes": "esbuild tools/strokes.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/strokes.mjs && node node_modules/.cache/strokes.mjs"
+    "check:matches": "esbuild tools/matches.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/matches.mjs && node node_modules/.cache/matches.mjs",
+    "check:parity": "esbuild tools/parity.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/parity.mjs && node node_modules/.cache/parity.mjs",
+    "check:strokes": "esbuild tools/strokes.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/strokes.mjs && node node_modules/.cache/strokes.mjs",
+    "check:team-parity": "esbuild tools/team_parity.ts --bundle --platform=node --format=esm --log-level=error --outfile=node_modules/.cache/team_parity.mjs && node node_modules/.cache/team_parity.mjs"
   },
   "dependencies": {
     "three": "0.170.0"

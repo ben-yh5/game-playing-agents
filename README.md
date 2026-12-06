@@ -30,12 +30,25 @@ tournaments and make your own bots.
 
 ## Run
 
+The site needs no server: the sim is ported to TypeScript (`viewer/src/sim`) and runs in the page,
+in a worker that answers the same messages as the Python server (`viewer/src/local`). Your bots and
+tournaments stay in the browser (IndexedDB); a tournament replay plays its match again from the seed.
+
 ```bash
-uv sync
-uv run python -m server.app          # ws://localhost:8777
 npm --prefix viewer install
 npm --prefix viewer run dev          # http://localhost:5173
 ```
+
+Against the Python sim server instead (the JAX sim stays the reference, and has the rated pools):
+
+```bash
+uv sync
+uv run python -m server.app          # ws://localhost:8777
+# then open http://localhost:5173/?server=ws://localhost:8777
+```
+
+`npm run build` in `viewer/` makes the static site (`viewer/dist`); `.github/workflows/pages.yml`
+publishes it to GitHub Pages on every push to main (Settings > Pages > Source: GitHub Actions).
 
 Rate each sport's pool of random bots (a few minutes on a GPU; rerun after changing the sim):
 
@@ -47,6 +60,13 @@ uv run python -m server.pool
 
 ```bash
 uv run pytest
+```
+
+The TypeScript sim against the Python one, step by step, and a full match of every sport:
+
+```bash
+uv run python scripts/parity.py && uv run python scripts/team_parity.py
+cd viewer && npm run check:parity && npm run check:team-parity && npm run check:matches
 ```
 
 ## Run on a GPU desktop over Tailscale
