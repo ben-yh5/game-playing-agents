@@ -9,7 +9,8 @@ from sim.team_sports import BASKETBALL as B, SOCCER_3V3 as S3, TEAM_SPORTS, VOLL
 from tests.test_team_soccer import idle, live
 
 # the ball and the players' summed coordinates after 60 decisions of the bot before styles existed
-ORIGINAL = {"soccer_3v3": ([8.83242416381836, 6.631073474884033, 0.11], 4.092247009277344),
+# (soccer: since its kicks turn with the run)
+ORIGINAL = {"soccer_3v3": ([-6.198428630828857, -2.786879301071167, 0.11], -10.30036449432373),
             "volleyball": ([2.616048812866211, -1.4797202348709106, 3.795670509338379], -4.096412181854248),
             "basketball": ([0.8492807745933533, 4.096831798553467, 1.5471023321151733], 13.70549201965332)}
 
