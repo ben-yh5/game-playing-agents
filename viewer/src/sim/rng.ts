@@ -8,9 +8,25 @@ export interface Rng {
   bernoulli(p: number): boolean;
 }
 
-// sfc32: small, fast and good enough for games
-export function seeded(seed: number): Rng {
-  let a = 0x9e3779b9, b = 0x243f6a88, c = 0xb7e15162, d = seed >>> 0;
+// splitmix32 spreads a seed over the generator's state, so neighbouring seeds give unrelated streams
+function splitmix(seed: number) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x9e3779b9) | 0;
+    let z = s;
+    z = Math.imul(z ^ (z >>> 16), 0x21f0aaad);
+    z = Math.imul(z ^ (z >>> 15), 0x735a2d97);
+    return (z ^ (z >>> 15)) >>> 0;
+  };
+}
+
+/** A stream from a number (any integer, also beyond 32 bits) or a string. */
+export function seeded(seed: number | string): Rng {
+  let h = 0x811c9dc5;                     // FNV-1a over the seed's text: ids and big numbers alike
+  for (const ch of String(seed)) h = Math.imul(h ^ ch.charCodeAt(0), 0x01000193);
+  const mix = splitmix(h);
+  // sfc32: small, fast and good enough for games
+  let a = mix(), b = mix(), c = mix(), d = mix();
   const next = () => {
     a >>>= 0; b >>>= 0; c >>>= 0; d >>>= 0;
     const t = (a + b) | 0;
