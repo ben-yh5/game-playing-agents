@@ -234,9 +234,9 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     kspeed = jnp.where(shoot, v_shot, jnp.where(chip, v_chip, jnp.where(do_pass, v_pass, v_drib)))
     kelev = jnp.where(shoot, jnp.clip(e_shot, 0.0, 30.0), jnp.where(chip, 35.0, 0.0))
     # running one way with the ball wanted the other: first a touch across the body to turn with it
-    # (a first-time lay-off or backheel only now and then, under pressure)
+    # (a first-time lay-off or backheel only now and then, under pressure; a shot is snapped off anyway)
     layoff = pressure & do_pass & jax.random.bernoulli(k4, LAYOFF_P)
-    turn = (run_v > TURN_RUN) & (jnp.dot(run_u, _unit(kdir)) < 0.0) & ~kickoff & ~layoff
+    turn = (run_v > TURN_RUN) & (jnp.dot(run_u, _unit(kdir)) < 0.0) & ~kickoff & ~layoff & ~shoot
     side = jnp.where(run_u[0] * kdir[1] - run_u[1] * kdir[0] >= 0.0, 1.0, -1.0)
     ta = side * jnp.deg2rad(TURN_DEG)
     kdir = jnp.where(turn, jnp.array([jnp.cos(ta) * run_u[0] - jnp.sin(ta) * run_u[1],

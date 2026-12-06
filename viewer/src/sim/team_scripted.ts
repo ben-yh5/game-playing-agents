@@ -296,9 +296,9 @@ function soccer_action(sp: TeamSport, st: State, team: number, rng: Rng, style: 
   let kspeed = shoot ? v_shot : chip ? v_chip : do_pass ? v_pass : v_drib;
   let kelev = shoot ? clip(e_shot, 0, 30) : chip ? 35.0 : 0.0;
   // running one way with the ball wanted the other: first a touch across the body to turn with it
-  // (a first-time lay-off or backheel only now and then, under pressure)
+  // (a first-time lay-off or backheel only now and then, under pressure; a shot is snapped off anyway)
   const layoff = pressure && do_pass && rng.bernoulli(LAYOFF_P);
-  if (run_v > TURN_RUN && dot(run_u, unit(kdir)) < 0 && !kickoff && !layoff) {
+  if (run_v > TURN_RUN && dot(run_u, unit(kdir)) < 0 && !kickoff && !layoff && !shoot) {
     const ta = (run_u[0] * kdir[1] - run_u[1] * kdir[0] >= 0 ? 1 : -1) * rad(TURN_DEG);
     kdir = [Math.cos(ta) * run_u[0] - Math.sin(ta) * run_u[1], Math.sin(ta) * run_u[0] + Math.cos(ta) * run_u[1]];
     kspeed = clip(run_v + 0.5, 2.5, 6.0);

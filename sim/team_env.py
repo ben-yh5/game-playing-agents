@@ -77,8 +77,8 @@ BLOCK_P = 0.5           # basketball: a block attempt with the ball in reach get
 PRED_DT = 0.05
 PRED_STEPS = 60
 WEAK = 0.3              # extra touch difficulty on the weak side (foot, hitting arm, hand)
-TURN_DIFF = 1.2         # soccer: extra kick difficulty for a ball sent straight back from a full sprint ...
-TURN_SPEED = 0.35       # ... and the share of the top kick speed it loses (both scale with the run speed and angle)
+TURN_DIFF = 0.8         # soccer: extra kick difficulty for a ball sent straight back from a full sprint ...
+TURN_SPEED = 0.25       # ... and the share of the top kick speed it loses (both scale with the run speed and angle)
 TOSS_SIDE = 0.2         # volleyball: the serve is held/tossed this far toward the hitting shoulder
 REST_U = 0.5            # fatigue: running above this share of top speed tires, below it recovers
 TIRE_UP = 15.0          # ... seconds of flat-out sprinting from fresh to fully tired
@@ -635,10 +635,10 @@ def substep(sp: TeamSport, st: State, act, key):
     diff = (0.5 * (dist_c[who] / reach[who]) ** 2 + jnp.clip(rel_speed[who] / 25.0, 0.0, 1.0)
             + jnp.where(weak, WEAK, 0.0))
     if soccer:
-        # a kick away from the way the player is running is harder and weaker
+        # a kick behind the way the player is running is harder and weaker (across the body is fine)
         v = p_vel[who]
         run = jnp.linalg.norm(v)
-        back = 0.5 * (1.0 - m[who] * (v[0] * jnp.cos(az) + v[1] * jnp.sin(az)) / jnp.maximum(run, 1e-6))
+        back = jnp.maximum(-m[who] * (v[0] * jnp.cos(az) + v[1] * jnp.sin(az)) / jnp.maximum(run, 1e-6), 0.0)
         turn = jnp.where(kick[who], jnp.clip(run / sp.p_vmax, 0.0, 1.0) * back, 0.0)
         diff = diff + TURN_DIFF * turn
         vmax = vmax * (1.0 - TURN_SPEED * turn)

@@ -70,8 +70,8 @@ export const JUMP_CARRY = 0.35;   // share of the run-up speed kept at take-off 
 export const BLOCK_P = 0.5;       // basketball: a block attempt with the ball in reach gets a hand on it
 export const PRED_DT = 0.05;
 export const PRED_STEPS = 60;
-export const TURN_DIFF = 1.2;     // soccer: extra kick difficulty for a ball sent straight back from a full sprint ...
-export const TURN_SPEED = 0.35;   // ... and the share of the top kick speed it loses (both scale with the run speed and angle)
+export const TURN_DIFF = 0.8;     // soccer: extra kick difficulty for a ball sent straight back from a full sprint ...
+export const TURN_SPEED = 0.25;   // ... and the share of the top kick speed it loses (both scale with the run speed and angle)
 export const WEAK = 0.3;          // extra touch difficulty on the weak side (foot, hitting arm, hand)
 export const TOSS_SIDE = 0.2;     // volleyball: the serve is held/tossed this far toward the hitting shoulder
 export const REST_U = 0.5;        // fatigue: running above this share of top speed tires, below it recovers
@@ -783,9 +783,9 @@ export function substep(sp: TeamSport, st: State, act: number[][], rng: Rng): Ev
     let weak: boolean, turn = 0;
     if (soccer) {
       const az = Math.atan2(act[who][7], act[who][6]);
-      // a kick away from the way the player is running is harder and weaker
+      // a kick behind the way the player is running is harder and weaker (across the body is fine)
       const v = p_vel[who], run = Math.hypot(v[0], v[1]);
-      const back = 0.5 * (1.0 - (m[who] * (v[0] * Math.cos(az) + v[1] * Math.sin(az))) / Math.max(run, 1e-6));
+      const back = Math.max(-(m[who] * (v[0] * Math.cos(az) + v[1] * Math.sin(az))) / Math.max(run, 1e-6), 0);
       if (kick[who]) turn = clip(run / sp.p_vmax, 0, 1) * back;
       vmax *= 1.0 - TURN_SPEED * turn;
       const r0 = (ball[0] - p_pos[who][0]) * m[who], r1 = (ball[1] - p_pos[who][1]) * m[who];   // team frame

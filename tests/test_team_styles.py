@@ -10,7 +10,7 @@ from tests.test_team_soccer import idle, live
 
 # the ball and the players' summed coordinates after 60 decisions of the bot before styles existed
 # (soccer: since its kicks turn with the run)
-ORIGINAL = {"soccer_3v3": ([-6.198428630828857, -2.786879301071167, 0.11], -10.30036449432373),
+ORIGINAL = {"soccer_3v3": ([8.892696380615234, 6.552352428436279, 0.11], 4.2227888107299805),
             "volleyball": ([2.616048812866211, -1.4797202348709106, 3.795670509338379], -4.096412181854248),
             "basketball": ([0.8492807745933533, 4.096831798553467, 1.5471023321151733], 13.70549201965332)}
 
@@ -159,7 +159,8 @@ def test_a_driver_gets_round_his_defender_and_the_others_keep_moving():
 
 def test_long_soccer_shots_score_less_often_than_short_ones():
     n = 24
-    ev, before, after = styled_games(S3, lo_hi(S3, "shooting_range", n)[n:], 60.0)
+    # (two minutes a game: shots from range are rarer since a kick behind the run got harder)
+    ev, before, after = styled_games(S3, lo_hi(S3, "shooting_range", n)[n:], 120.0)
     N = S3.n
     shot = ev.touch[..., :N].any(-1) & ~ev.touch[..., N:].any(-1) & (ev.launch_speed > 21.0)
     d = np.linalg.norm(before.ball_pos[..., :2] - np.array([S3.half, 0.0]), axis=-1)
