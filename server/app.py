@@ -348,6 +348,8 @@ def classify_team(sp, team, contact, vel, pz, n_touch, incoming, ev):
     if n_touch == 3 or air:
         return ("spike" if speed > 13 else "shot") if air else "free ball"
     if n_touch == 2:
+        if vel[0] * m > 3:
+            return "shot"         # over on two
         return "set" if contact[2] > 1.8 else "bump set"
     return "dig" if incoming > 12 else "pass"
 
