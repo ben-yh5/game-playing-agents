@@ -29,6 +29,10 @@ RUSH_DEG = 8.0         # soccer: extra aim error (sd, degrees) of a touch with a
 TRAFFIC_DEG = 10.0      # ... and of a shot through a lane with no room at all
 LONG_DEG = 4.0         # ... and of a shot per 6 m beyond 8 m
 HEAVY_DEG = 8.0        # ... and of the longest dribbling touch
+TURN_RUN = 2.5         # ... running faster than this (m/s), a ball wanted behind the run is first turned
+TURN_DEG = 70.0        # ... with a touch this far across the body from the run
+LAYOFF_P = 0.15        # ... except for a first-time lay-off or backheel under pressure, this often
+BACK_PASS = 2.0        # ... and a pass behind the run counts this much less (at 5 m/s, straight back)
 CARRY_V = 0.85         # ... a dribbler's top speed, as a share of his top speed without the ball
 OFF_BALANCE = 0.35    # basketball: a defender who just reached moves at this share of top speed meanwhile
 
@@ -137,7 +141,7 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     S = _styler(sp, style)
     pos, vel, ball, bvel, mine, opp = _frame(sp, st, team)
     keeper = te.keeper_mask(sp)
-    k1, k2, k3 = jax.random.split(key, 3)
+    k1, k2, k3, k4 = jax.random.split(key, 4)
     goal_them, goal_us = jnp.array([sp.half, 0.0]), jnp.array([-sp.half, 0.0])
     in_box = lambda q: (q[..., 0] <= -sp.half + sp.box_x) & (jnp.abs(q[..., 1]) <= sp.box_y)
     hs, ar, hand = te.scale(st.body), te.arm(st.body), st.body[:, 2]
@@ -187,12 +191,15 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
     # pass: the open, well-placed teammate with a clear lane
     recv = pos[mine] + vel[mine] * 0.5
     d_pass = jnp.linalg.norm(recv - ball[:2], axis=1)
+    run_v = jnp.linalg.norm(vel[pm])
+    run_u = vel[pm] / (run_v + 1e-9)
+    behind_run = jnp.maximum(-(_unit(recv - ball[:2]) @ run_u), 0.0) * jnp.clip(run_v / 5.0, 0.0, 1.0)
     lane_p = jax.vmap(lambda r: (_seg_dist(ball[:2], r, pos[opp]) - 0.5).min())(recv)
     lane_ok = lane_p > S("directness", 0.7, 0.4, 0.2) + 0.05 * d_pass
     open_r = jnp.linalg.norm(recv[:, None] - pos[opp][None], axis=-1).min(1)
     value = (S("directness", 0.0, 0.3, 0.7) * (recv[:, 0] - ball[0]) + jnp.minimum(open_r, 5.0) - jnp.where(lane_ok, 0.0, 3.0)
              - jnp.where(d_pass < 3.0, 3.0, 0.0) - jnp.where(recv[:, 0] < -sp.half + 6.0, 4.0, 0.0)
-             - jnp.where((jnp.arange(N) == pj) | keeper[mine], 100.0, 0.0))
+             - jnp.where((jnp.arange(N) == pj) | keeper[mine], 100.0, 0.0) - BACK_PASS * behind_run)
     bj = jnp.argmax(value)
     advanced = (recv[bj, 0] > ball[0] + S("directness", 6.0, 3.0, 1.5)) & (open_r[bj] > 3.0)
     kickoff = st.last_touch < 0                  # the kick-off goes to a teammate
@@ -226,6 +233,16 @@ def soccer_action(sp: TeamSport, st: te.State, team: int, key, style=None):
         kdir = jnp.array([jnp.cos(ang) * kdir[0] - jnp.sin(ang) * kdir[1], jnp.sin(ang) * kdir[0] + jnp.cos(ang) * kdir[1]])
     kspeed = jnp.where(shoot, v_shot, jnp.where(chip, v_chip, jnp.where(do_pass, v_pass, v_drib)))
     kelev = jnp.where(shoot, jnp.clip(e_shot, 0.0, 30.0), jnp.where(chip, 35.0, 0.0))
+    # running one way with the ball wanted the other: first a touch across the body to turn with it
+    # (a first-time lay-off or backheel only now and then, under pressure)
+    layoff = pressure & do_pass & jax.random.bernoulli(k4, LAYOFF_P)
+    turn = (run_v > TURN_RUN) & (jnp.dot(run_u, _unit(kdir)) < 0.0) & ~kickoff & ~layoff
+    side = jnp.where(run_u[0] * kdir[1] - run_u[1] * kdir[0] >= 0.0, 1.0, -1.0)
+    ta = side * jnp.deg2rad(TURN_DEG)
+    kdir = jnp.where(turn, jnp.array([jnp.cos(ta) * run_u[0] - jnp.sin(ta) * run_u[1],
+                                      jnp.sin(ta) * run_u[0] + jnp.cos(ta) * run_u[1]]), kdir)
+    kspeed = jnp.where(turn, jnp.clip(run_v + 0.5, 2.5, 6.0), kspeed)
+    kelev = jnp.where(turn, 0.0, kelev)
     vmin, vmax_t, emin, emax = te.touch_range(sp, ball[2], st.p_z[pm] > 0.05)
     a_press = _kick(jnp.zeros(te.ACT_DIM), jnp.minimum(kspeed, vmax_t), kelev, kdir, vmin, vmax_t, emin, emax)
     # approach from behind the ball along the kick direction, with the ball on the kicking foot

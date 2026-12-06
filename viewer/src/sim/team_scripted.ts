@@ -27,6 +27,10 @@ const RUSH_DEG = 8.0;       // soccer: extra aim error (sd, degrees) of a touch 
 const TRAFFIC_DEG = 10.0;   // ... and of a shot through a lane with no room at all
 const LONG_DEG = 4.0;       // ... and of a shot per 6 m beyond 8 m
 const HEAVY_DEG = 8.0;      // ... and of the longest dribbling touch
+const TURN_RUN = 2.5;         // ... running faster than this (m/s), a ball wanted behind the run is first turned
+const TURN_DEG = 70.0;        // ... with a touch this far across the body from the run
+const LAYOFF_P = 0.15;        // ... except for a first-time lay-off or backheel under pressure, this often
+const BACK_PASS = 2.0;        // ... and a pass behind the run counts this much less (at 5 m/s, straight back)
 const CARRY_V = 0.85;       // ... a dribbler's top speed, as a share of his top speed without the ball
 const OFF_BALANCE = 0.35;   // basketball: a defender who just reached moves at this share of top speed meanwhile
 
@@ -251,12 +255,15 @@ function soccer_action(sp: TeamSport, st: State, team: number, rng: Rng, style: 
   // pass: the open, well-placed teammate with a clear lane
   const recv = mine.map((i) => add(pos[i], mul(vel[i], 0.5)));
   const d_pass = recv.map((r) => dist2(r, ball2));
+  const run_v = norm(vel[pm]);
+  const run_u = mul(vel[pm], 1 / (run_v + 1e-9));
+  const behind_run = recv.map((r) => Math.max(-dot(unit(sub(r, ball2)), run_u), 0) * clip(run_v / 5.0, 0, 1));
   const lane_p = recv.map((r) => min(opp.map((i) => seg_dist(ball2, r, pos[i]) - 0.5)));
   const lane_ok = lane_p.map((l, j) => l > S('directness', 0.7, 0.4, 0.2) + 0.05 * d_pass[j]);
   const open_r = recv.map((r) => min(opp.map((i) => dist2(r, pos[i]))));
   const value = recv.map((r, j) => S('directness', 0.0, 0.3, 0.7) * (r[0] - ball[0]) + Math.min(open_r[j], 5.0)
     - (lane_ok[j] ? 0 : 3) - (d_pass[j] < 3 ? 3 : 0) - (r[0] < -sp.half + 6 ? 4 : 0)
-    - (j === pj || keeper[mine[j]] ? 100 : 0));
+    - (j === pj || keeper[mine[j]] ? 100 : 0) - BACK_PASS * behind_run[j]);
   const bj = argmax(value);
   const advanced = recv[bj][0] > ball[0] + S('directness', 6.0, 3.0, 1.5) && open_r[bj] > 3.0;
   const kickoff = st.last_touch < 0;              // the kick-off goes to a teammate
@@ -286,8 +293,17 @@ function soccer_action(sp: TeamSport, st: State, team: number, rng: Rng, style: 
     const ang = sig * rng.normal();
     kdir = [Math.cos(ang) * kdir[0] - Math.sin(ang) * kdir[1], Math.sin(ang) * kdir[0] + Math.cos(ang) * kdir[1]];
   }
-  const kspeed = shoot ? v_shot : chip ? v_chip : do_pass ? v_pass : v_drib;
-  const kelev = shoot ? clip(e_shot, 0, 30) : chip ? 35.0 : 0.0;
+  let kspeed = shoot ? v_shot : chip ? v_chip : do_pass ? v_pass : v_drib;
+  let kelev = shoot ? clip(e_shot, 0, 30) : chip ? 35.0 : 0.0;
+  // running one way with the ball wanted the other: first a touch across the body to turn with it
+  // (a first-time lay-off or backheel only now and then, under pressure)
+  const layoff = pressure && do_pass && rng.bernoulli(LAYOFF_P);
+  if (run_v > TURN_RUN && dot(run_u, unit(kdir)) < 0 && !kickoff && !layoff) {
+    const ta = (run_u[0] * kdir[1] - run_u[1] * kdir[0] >= 0 ? 1 : -1) * rad(TURN_DEG);
+    kdir = [Math.cos(ta) * run_u[0] - Math.sin(ta) * run_u[1], Math.sin(ta) * run_u[0] + Math.cos(ta) * run_u[1]];
+    kspeed = clip(run_v + 0.5, 2.5, 6.0);
+    kelev = 0.0;
+  }
   const [vmin, vmax_t, emin, emax] = te.touch_range(sp, ball[2], st.p_z[pm] > 0.05);
   const a_press = kick(new Array(te.ACT_DIM).fill(0), Math.min(kspeed, vmax_t), kelev, kdir, vmin, vmax_t, emin, emax);
   // approach from behind the ball along the kick direction, with the ball on the kicking foot
