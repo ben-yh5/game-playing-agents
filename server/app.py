@@ -348,6 +348,8 @@ def classify_team(sp, team, contact, vel, pz, n_touch, incoming, ev):
     if n_touch == 3 or air:
         return ("spike" if speed > 13 else "shot") if air else "free ball"
     if n_touch == 2:
+        if vel[0] * m > 3:
+            return "shot"         # over on two
         return "set" if contact[2] > 1.8 else "bump set"
     return "dig" if incoming > 12 else "pass"
 
@@ -457,7 +459,7 @@ class TeamSession:
                     incoming = float(np.linalg.norm(self.bv_prev))
                     events.append({
                         "type": "hit", "t": t, "player": int(i), "team": team, "serve": serve,
-                        "speed": round(float(evs.launch_speed[k]), 2), "pos": _r(bp, 3),
+                        "speed": round(float(evs.launch_speed[k]), 2), "pos": _r(bp, 3), "vel": _r(bv, 2),
                         "kind": classify_team(sp, team, bp, bv, float(pz[i]), self.seq[1], incoming, flags),
                     })
                     if flags["release"]:

@@ -70,7 +70,7 @@ export interface Score {
 }
 
 export type Ev =
-  | { type: 'hit'; t: number; player: number; team?: number; serve: boolean; speed: number; pos: number[]; landing?: number[]; kind: string }
+  | { type: 'hit'; t: number; player: number; team?: number; serve: boolean; speed: number; pos: number[]; vel?: number[]; landing?: number[]; kind: string }
   | { type: 'bounce'; t: number; pos: number[]; in: boolean }
   | { type: 'net' | 'cord' | 'fault' | 'let' | 'post' | 'wall'; t: number; pos: number[] }
   | { type: 'tackle'; t: number; player: number; pos: number[] }

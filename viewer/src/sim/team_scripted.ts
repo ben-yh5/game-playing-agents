@@ -27,8 +27,17 @@ const RUSH_DEG = 8.0;       // soccer: extra aim error (sd, degrees) of a touch 
 const TRAFFIC_DEG = 10.0;   // ... and of a shot through a lane with no room at all
 const LONG_DEG = 4.0;       // ... and of a shot per 6 m beyond 8 m
 const HEAVY_DEG = 8.0;      // ... and of the longest dribbling touch
+const TURN_RUN = 2.5;         // ... running faster than this (m/s), a ball wanted behind the run is first turned
+const TURN_DEG = 70.0;        // ... with a touch this far across the body from the run
+const LAYOFF_P = 0.15;        // ... except for a first-time lay-off or backheel under pressure, this often
+const BACK_PASS = 2.0;        // ... and a pass behind the run counts this much less (at 5 m/s, straight back)
 const CARRY_V = 0.85;       // ... a dribbler's top speed, as a share of his top speed without the ball
 const OFF_BALANCE = 0.35;   // basketball: a defender who just reached moves at this share of top speed meanwhile
+const READ_ERR = 2.0;       // volleyball: an attacker reads the open court only to within this (m)
+const SPIKE_W = [0.1, 0.35, 0.6];   // ... a spike favours speed over landing on its spot this much (style 0, 0.5, 1)
+const SET_OFF = [-0.6, -1.2];  // ... the set comes down this far off the net (tight .. off), per point
+const SET_WIDE = [0.8, 1.6];   // ... and this far along the net from the setter
+const ON_TWO = 0.12;           // ... and this often the setter, close to the net, plays it over itself
 
 // style dimensions by TeamSport.kind; each is a share in [0, 1] (see the *_action comments)
 export const STYLES: Record<TeamKind, string[]> = {
@@ -251,12 +260,15 @@ function soccer_action(sp: TeamSport, st: State, team: number, rng: Rng, style: 
   // pass: the open, well-placed teammate with a clear lane
   const recv = mine.map((i) => add(pos[i], mul(vel[i], 0.5)));
   const d_pass = recv.map((r) => dist2(r, ball2));
+  const run_v = norm(vel[pm]);
+  const run_u = mul(vel[pm], 1 / (run_v + 1e-9));
+  const behind_run = recv.map((r) => Math.max(-dot(unit(sub(r, ball2)), run_u), 0) * clip(run_v / 5.0, 0, 1));
   const lane_p = recv.map((r) => min(opp.map((i) => seg_dist(ball2, r, pos[i]) - 0.5)));
   const lane_ok = lane_p.map((l, j) => l > S('directness', 0.7, 0.4, 0.2) + 0.05 * d_pass[j]);
   const open_r = recv.map((r) => min(opp.map((i) => dist2(r, pos[i]))));
   const value = recv.map((r, j) => S('directness', 0.0, 0.3, 0.7) * (r[0] - ball[0]) + Math.min(open_r[j], 5.0)
     - (lane_ok[j] ? 0 : 3) - (d_pass[j] < 3 ? 3 : 0) - (r[0] < -sp.half + 6 ? 4 : 0)
-    - (j === pj || keeper[mine[j]] ? 100 : 0));
+    - (j === pj || keeper[mine[j]] ? 100 : 0) - BACK_PASS * behind_run[j]);
   const bj = argmax(value);
   const advanced = recv[bj][0] > ball[0] + S('directness', 6.0, 3.0, 1.5) && open_r[bj] > 3.0;
   const kickoff = st.last_touch < 0;              // the kick-off goes to a teammate
@@ -286,8 +298,17 @@ function soccer_action(sp: TeamSport, st: State, team: number, rng: Rng, style: 
     const ang = sig * rng.normal();
     kdir = [Math.cos(ang) * kdir[0] - Math.sin(ang) * kdir[1], Math.sin(ang) * kdir[0] + Math.cos(ang) * kdir[1]];
   }
-  const kspeed = shoot ? v_shot : chip ? v_chip : do_pass ? v_pass : v_drib;
-  const kelev = shoot ? clip(e_shot, 0, 30) : chip ? 35.0 : 0.0;
+  let kspeed = shoot ? v_shot : chip ? v_chip : do_pass ? v_pass : v_drib;
+  let kelev = shoot ? clip(e_shot, 0, 30) : chip ? 35.0 : 0.0;
+  // running one way with the ball wanted the other: first a touch across the body to turn with it
+  // (a first-time lay-off or backheel only now and then, under pressure; a shot is snapped off anyway)
+  const layoff = pressure && do_pass && rng.bernoulli(LAYOFF_P);
+  if (run_v > TURN_RUN && dot(run_u, unit(kdir)) < 0 && !kickoff && !layoff && !shoot) {
+    const ta = (run_u[0] * kdir[1] - run_u[1] * kdir[0] >= 0 ? 1 : -1) * rad(TURN_DEG);
+    kdir = [Math.cos(ta) * run_u[0] - Math.sin(ta) * run_u[1], Math.sin(ta) * run_u[0] + Math.cos(ta) * run_u[1]];
+    kspeed = clip(run_v + 0.5, 2.5, 6.0);
+    kelev = 0.0;
+  }
   const [vmin, vmax_t, emin, emax] = te.touch_range(sp, ball[2], st.p_z[pm] > 0.05);
   const a_press = kick(new Array(te.ACT_DIM).fill(0), Math.min(kspeed, vmax_t), kelev, kdir, vmin, vmax_t, emin, emax);
   // approach from behind the ball along the kick direction, with the ball on the kicking foot
@@ -507,7 +528,9 @@ function volleyball_action(sp: TeamSport, st: State, team: number, rng: Rng, sty
   if (!has_r) p_r = land;
   const [has_s, , p_s] = descent(traj, 2.4, -0.3);         // set at the forehead
   const set_spot = [-1.6, clip(p_r[1] * 0.3, -1.5, 1.5)];
-  const att_y = clip(set_spot[1] + (set_spot[1] >= 0 ? -1.2 : 1.2), -2.8, 2.8);
+  // the set varies from point to point: tight to the net or off it, close to the setter or wide
+  const pv = point_draws(rng, team + 4, st.point_idx);
+  const att_y = clip(set_spot[1] + (set_spot[1] >= 0 ? -1 : 1) * (SET_WIDE[0] + (SET_WIDE[1] - SET_WIDE[0]) * pv[1]), -2.8, 2.8);
 
   // roles
   const j_ = range(N);
@@ -530,11 +553,37 @@ function volleyball_action(sp: TeamSport, st: State, team: number, rng: Rng, sty
   // the toucher's shot, planned from the current ball position (it only fires in reach)
   const airborne = st.p_z[tm] > 0.05;
   const [vmin, vmax, emin, emax] = te.touch_range(sp, ball[2], airborne);
-  const att_spot = [-0.9, att_y];
+  const att_spot = [SET_OFF[0] + (SET_OFF[1] - SET_OFF[0]) * pv[0], att_y];
   let a_touch = idle_row();
   if (in_rally_mine) {
-    let t_speed: number, t_elev: number, t_dir: V2;
-    if (touches !== 2) {
+    let t_speed = 0, t_elev = 0, t_dir: V2 = [1, 0];
+    // the open court: candidate spots, and how far each is from the defenders (as the attacker reads it)
+    const open_court = () => {
+      let cands = [[2.5, -2.8], [2.5, 2.8], [5.0, -3.0], [5.0, 3.0], [7.0, -2.5], [7.0, 2.5], [6.0, 0.0]];
+      if (style !== null) {
+        // risk: wider, and the deep spots deeper
+        cands = cands.map(([x, y]) => [x + (x > 5.5 ? S('risk', -0.8, 0.0, 0.6) : 0), y * S('risk', 0.75, 1.0, 1.2)]);
+      }
+      const spread = cands.map((c) => min(opp.map((i) => dist2(c, pos[i]))) + READ_ERR * rng.uniform());
+      return { cands, spread, at_a: cands[argmax(spread)] };
+    };
+    // a soft shot into the open spot (a tip, a placed shot, an attack on two)
+    const soft = (at: V2) => plan(sp, ball, unit(sub(at, ball2)), dist2(at, ball2), sp.ball_r,
+      linspace(vmin, Math.min(vmax, 12.0), 10), linspace(15.0, 60.0, 8), true);
+    let on_two = false;
+    if (touches === 1 && ball[0] > -2.5 && pv[2] < ON_TWO) {
+      const { at_a } = open_court();
+      const [s2, e2, ok2] = soft(at_a);
+      if (ok2) {
+        on_two = true;
+        t_speed = s2;
+        t_elev = e2;
+        t_dir = unit(sub(at_a, ball2));
+      }
+    }
+    if (on_two) {
+      // (planned above)
+    } else if (touches !== 2) {
       // 1st: high pass to the set spot; 2nd: set to the attack spot
       const d12 = sub(touches === 0 ? set_spot : att_spot, ball2);
       t_dir = unit(d12);
@@ -542,26 +591,22 @@ function volleyball_action(sp: TeamSport, st: State, team: number, rng: Rng, sty
         linspace(vmin, Math.min(vmax, 15.0), 14), linspace(50.0, 86.0, 10), false, 0.0, touches === 0 ? 4.5 : 4.8);
     } else {
       // 3rd: spike at the open area
-      let cands = [[2.5, -2.8], [2.5, 2.8], [5.0, -3.0], [5.0, 3.0], [7.0, -2.5], [7.0, 2.5], [6.0, 0.0]];
-      if (style !== null) {
-        // risk: wider, and the deep spots deeper
-        cands = cands.map(([x, y]) => [x + (x > 5.5 ? S('risk', -0.8, 0.0, 0.6) : 0), y * S('risk', 0.75, 1.0, 1.2)]);
-      }
-      const spread = cands.map((c) => min(opp.map((i) => dist2(c, pos[i]))) + 0.3 * rng.uniform());
-      // the most open spot, or failing that (a lower contact can't hit short) the most open deep one
+      const { cands, spread } = open_court();
+      // a spike goes hard at the most open deep spot, or failing that the most open spot (placed
+      // shots and tips use the short ones)
       const spike_plan = (at: V2) => plan(sp, ball, unit(sub(at, ball2)), dist2(at, ball2), sp.ball_r,
         linspace(S('attack_power', 0.3, 0.45, 0.55), 0.97, 6).map((x) => x * vmax), linspace(-45.0, 25.0, 15), true,
-        S('attack_power', 0.0, 0.15, 0.25));
+        S('attack_power', SPIKE_W[0], SPIKE_W[1], SPIKE_W[2]));
       const at_a = cands[argmax(spread)];
       const at_d = cands[argmax(spread.map((s, c) => s - (cands[c][0] < 5.0 ? 100 : 0)))];
-      const [sa, ea, oka] = spike_plan(at_a);
-      let sp3 = sa, el3 = ea, ok3 = oka, at3 = at_a;
-      if (!oka) {
-        const [sd, ed, okd] = spike_plan(at_d);
-        sp3 = sd;
-        el3 = ed;
-        ok3 = okd;
-        at3 = at_d;
+      const [sd, ed, okd] = spike_plan(at_d);
+      let sp3 = sd, el3 = ed, ok3 = okd, at3 = at_d;
+      if (!okd) {
+        const [sa, ea, oka] = spike_plan(at_a);
+        sp3 = sa;
+        el3 = ea;
+        ok3 = oka;
+        at3 = at_a;
       }
       let spike = ok3 && airborne;
       let tip = false;
@@ -571,8 +616,7 @@ function volleyball_action(sp: TeamSport, st: State, team: number, rng: Rng, sty
         tip = point_draws(rng, team + 2, st.point_idx)[3] < tip_p;
       }
       let ok5 = false, sp5 = 0, el5 = 0;
-      if (tip) [sp5, el5, ok5] = plan(sp, ball, unit(sub(at_a, ball2)), dist2(at_a, ball2), sp.ball_r,
-        linspace(vmin, Math.min(vmax, 12.0), 10), linspace(15.0, 60.0, 8), true);
+      if (tip) [sp5, el5, ok5] = soft(at_a);
       tip = tip && ok5;
       spike = spike && !tip;
       if (spike) {
@@ -596,9 +640,12 @@ function volleyball_action(sp: TeamSport, st: State, team: number, rng: Rng, sty
     const tb = [ball[0] - c[0], ball[1] - c[1], ball[2] - c[2]];
     const dist = Math.hypot(tb[0], tb[1], tb[2]);
     const leaving = tb[0] * (bvel[0] - vel[tm][0]) + tb[1] * (bvel[1] - vel[tm][1]) + tb[2] * (bvel[2] - st.p_vz[tm]) > 0;
-    let in_reach = dist < 0.8 * sp.reach_r + 0.8 * ar[tm] || (dist < sp.reach_r + ar[tm] && leaving);
-    // attack at full stretch near the top of the jump
-    in_reach ||= touches === 2 && airborne && dist < 0.97 * sp.reach_r + 0.97 * ar[tm] && ball[2] > attack_z - 0.3;
+    // attack at full stretch near the top of the jump (not as soon as the ball is anywhere in reach)
+    const stretch = touches === 2 && airborne;
+    let in_reach = !stretch && (dist < 0.8 * sp.reach_r + 0.8 * ar[tm] || (dist < sp.reach_r + ar[tm] && leaving));
+    // (falling into reach before the next decision counts: the hand is ready for it)
+    in_reach ||= stretch && dist < 0.97 * sp.reach_r + 0.97 * ar[tm] + Math.max(-bvel[2], 0) * te.DECISION_DT
+      && ball[2] > attack_z - 0.45;
     // pass below the chest; set with the hands; attack from the jump unless the ball is dropping low
     const height_ok = touches === 0 ? ball[2] < 1.7 || bvel[0] < -12.0 : touches === 1 ? ball[2] < 2.7 : airborne || ball[2] < 2.2;
     a_touch[3] = in_reach && height_ok && ball[0] < sp.ball_r ? 1 : -1;
@@ -607,12 +654,14 @@ function volleyball_action(sp: TeamSport, st: State, team: number, rng: Rng, sty
   // movement targets
   const approach = [-3.2, att_y];
   // the attacker meets it on its hitting arm (right: -y)
-  const att_contact = add(sub(has_a ? p_a : att_spot, [0.2, 0]), [0, 0.25 * hand[attacker]]);
+  const att_contact = add(sub(has_a ? p_a : att_spot, [0.1, 0]), [0, 0.12 * hand[attacker]]);
   att_contact[0] = Math.min(att_contact[0], -0.6);
   // attacker: wait at the approach spot while the ball is passed and set, then run in and jump
   const set_flying = ours_last && touches === 2;
   const a_target = set_flying ? att_contact : approach;
-  const jump_now = set_flying && has_a && t_a < sp.jump_v / G + 0.02 && dist2(me[toucher], att_contact) < 0.9;
+  // (taking off where the run-up's carry drifts it under the ball by the top of the jump)
+  const drift = add(me[toucher], mul(vel[tm], te.JUMP_CARRY * (sp.jump_v / G)));
+  const jump_now = set_flying && has_a && t_a < sp.jump_v / G + 0.02 && dist2(drift, att_contact) < 0.3;
   const rcv_target = touches === 0 ? sub(p_r, [0.25, 0]) : touches === 1 ? sub(has_s ? p_s : set_spot, [0.2, 0]) : a_target;
   // defending
   const opp_side = ball[0] > 0 && !ours_last;
@@ -636,6 +685,16 @@ function volleyball_action(sp: TeamSport, st: State, team: number, rng: Rng, sty
     return [Math.min(t[0], -0.5), t[1]];      // stay off the net
   });
   const des = steer(sp, targets, me, style, j_.map((j) => j === toucher || mine[j] === attacker), new Array(N).fill(0));
+  // the attacker's approach is a timed run-up: to the take-off spot (short of the contact by what the
+  // jump carries) just as it's time to jump, rather than easing into the contact spot
+  if (set_flying && has_a) {
+    const t_up = sp.jump_v / G;
+    const to = sub(targets[toucher], me[toucher]);
+    const u = unit(to);
+    const off = sub(to, mul(u, te.JUMP_CARRY * t_up * norm(vel[tm])));
+    const v = Math.min(sp.p_vmax, norm(off) / Math.max(t_a - t_up - 0.15, te.DECISION_DT));
+    des[toucher] = mul(unit(off), v / sp.p_vmax);
+  }
   const acts = j_.map((j) => {
     const jump = (in_rally_mine ? j === toucher && jump_now && touches === 2 : j === blocker && block_jump) && me[j][0] < -0.42;
     const row = j === toucher && in_rally_mine ? a_touch.slice() : idle_row();

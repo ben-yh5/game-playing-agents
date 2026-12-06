@@ -567,7 +567,8 @@ function cueFor(i: number, T: number): HitCue | null {
     const tk = pb.between(T - 0.7, T + 0.1).filter((x) => x.type === 'tackle' && x.player === i).pop();
     if (tk && tk.type === 'tackle') return { dt: tk.t - T, pos: v3(tk.pos[0], tk.pos[1], 0.11), serve: false, kind: 'lunge' };
   }
-  return e ? { dt: e.t - T, pos: v3(e.pos[0], e.pos[1], e.pos[2]), serve: e.serve, kind: e.kind } : null;
+  return e ? { dt: e.t - T, pos: v3(e.pos[0], e.pos[1], e.pos[2]), serve: e.serve, kind: e.kind,
+    vel: e.vel ? v3(e.vel[0], e.vel[1], e.vel[2]) : undefined } : null;
 }
 
 let soundT = 0;
@@ -632,8 +633,12 @@ function frame() {
         const hoops = sp.kind === 'basketball';
         // a basketball handler looks at the basket, not at the ball he is dribbling
         const look = hoops && s.hold === i ? v3(sp.basket_x!, 0, 0) : tmpBall.clone();
-        const face = vel.length() > 2.5 ? playerPos[i].clone().addScaledVector(vel, 2) : look;
-        f.updateTeam(dt, playerPos[i], vel, face, cueFor(i, T), {
+        let face = vel.length() > 2.5 ? playerPos[i].clone().addScaledVector(vel, 2) : look;
+        // a kicker turns into the kick as it comes: shoulders toward where the ball is going
+        const cue = cueFor(i, T);
+        if (cue?.vel && sp.kind === 'soccer' && cue.dt > -0.15 && cue.dt < 0.4 && Math.hypot(cue.vel.x, cue.vel.z) > 1)
+          face = playerPos[i].clone().add(cue.vel.clone().setY(0).normalize().multiplyScalar(2));
+        f.updateTeam(dt, playerPos[i], vel, face, cue, {
           hold: s.hold === i && !(hoops && s.dr) ? tmpBall.clone() : null,
           keeper: !!sp.keeper && i % perTeam === 0,
           volley: sp.kind === 'volleyball',

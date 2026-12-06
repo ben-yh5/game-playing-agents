@@ -45,7 +45,7 @@ function classify_team(sp: TeamSport, team: number, contact: number[], vel: numb
   if (ev.block) return 'block';
   const air = pz > 0.05;
   if (n_touch === 3 || air) return air ? (speed > 13 ? 'spike' : 'shot') : 'free ball';
-  if (n_touch === 2) return contact[2] > 1.8 ? 'set' : 'bump set';
+  if (n_touch === 2) return vel[0] * m > 3 ? 'shot' : contact[2] > 1.8 ? 'set' : 'bump set';   // over on two, or a set
   return incoming > 12 ? 'dig' : 'pass';
 }
 
@@ -160,7 +160,7 @@ export class TeamSession implements Advancing {
             if (flags.catch || flags.steal) this.thrown = [null, -1];
             else if (!flags.block) this.thrown = [flags.shot ? 'shot' : 'pass', team];
           }
-          events.push({ type: 'hit', t, player: i, team, serve, speed: ev.launch_speed, pos: bp,
+          events.push({ type: 'hit', t, player: i, team, serve, speed: ev.launch_speed, pos: bp, vel: bv,
             kind: classify_team(sp, team, bp, bv, f.p_z[i], this.seq[1], norm(this.bv_prev), flags) });
           if (flags.release) holder_before = -1;
         }
